@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { hashPassword } from "@/lib/passwords";
+import { AI_USAGE_SCHEMA } from "./ai-usage";
 import { migrateTeamMembershipBlocks } from "./team-access";
 import { seedWorkspaceOwner } from "./workspace-seed";
 
@@ -123,6 +124,7 @@ export function getDb() {
   db = new Database(dbPath);
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA_SQL);
+  db.exec(AI_USAGE_SCHEMA);
   migrateExistingDatabase(db);
   seedWorkspace(db);
   return db;

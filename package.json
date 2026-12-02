@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "release:package": "node scripts/package-release.mjs",
+    "updater:baseline": "node scripts/updater-baseline.mjs",
+    "updater:worker": "node scripts/updater-worker.mjs",
+    "updater:approver": "node scripts/updater-approver.mjs",
     "setup": "node scripts/setup.mjs",
     "setup:production": "node scripts/setup.mjs --production",
     "dev": "next dev -p 3090",

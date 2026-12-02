@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { canManageSources, requireSession } from "@/lib/auth";
 import { findAiProvider, resolveAiEndpoint } from "@/lib/ai-providers";
+import { requestAiWithUsage } from "@/lib/ai-usage";
+import { getDb } from "@/lib/db";
 
 export const runtime = "nodejs";
 
@@ -23,9 +25,13 @@ export async function POST(request: Request) {
       const requestBody = anthropic
         ? { model: body.model, max_tokens: 16, messages: [{ role: "user", content: "Reply with OK." }] }
         : { model: body.model, temperature: 0, messages: [{ role: "user", content: "Reply with OK." }] };
-      const response = await fetch(endpoint, { method: "POST", signal: controller.signal, headers, body: JSON.stringify(requestBody) });
+      const { response, usage } = await requestAiWithUsage(getDb(), {
+        workspaceId: session.workspaceId, provider: provider.id, model: body.model, endpoint,
+        init: { method: "POST", signal: controller.signal, headers, body: JSON.stringify(requestBody) },
+      });
       if (!response.ok) return NextResponse.json({ error: `Provider returned HTTP ${response.status}.` }, { status: 400 });
-      return NextResponse.json({ ok: true, message: "AI provider connection works." });
+      const reported = usage && usage.promptTokens !== null && usage.completionTokens !== null && usage.totalTokens !== null;
+      return NextResponse.json({ ok: true, message: reported ? "AI provider connection works." : "AI provider connection works, but complete token usage was not reported." });
     } finally {
       clearTimeout(timeout);
     }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { authenticate } from "@/lib/auth";
+import { authenticate, requireSession } from "@/lib/auth";
+import { recordAudit } from "@/lib/audit-store";
 import { getDb } from "@/lib/db";
 import { createPasswordChangeToken } from "@/lib/password-bootstrap";
 import { checkRateLimit, clientKey } from "@/lib/rate-limit";
@@ -20,12 +21,14 @@ export async function POST(request: Request) {
     return response;
   }
   const response = NextResponse.json({ authenticated: true, mustChangePassword: false });
+  recordAudit(user.workspaceId, user.userId, "Signed in", "user", user.userId, {}, request);
   response.cookies.set("vynmesh_session", `${user.userId}:${user.workspaceId}`, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 8 });
   response.cookies.delete("vynmesh_password_change");
   return response;
 }
 
-export async function DELETE() {
+export async function DELETE(request: Request) {
+  try { const session = await requireSession(); recordAudit(session.workspaceId, session.userId, "Signed out", "user", session.userId, {}, request); } catch { /* No active session to audit. */ }
   const response = NextResponse.json({ authenticated: false });
   response.cookies.delete("vynmesh_session");
   response.cookies.delete("vynmesh_password_change");

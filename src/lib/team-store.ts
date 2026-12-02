@@ -2,11 +2,19 @@ import { getDb } from "@/lib/db";
 import { hashPassword } from "@/lib/passwords";
 import { setTeamMemberBlocked as setBlocked, type TeamRole } from "./team-access";
 
-export type TeamMember = { userId: string; email: string; name: string; role: TeamRole; isBlocked: boolean };
+export type TeamMember = { userId: string; email: string; name: string; role: TeamRole; isBlocked: boolean; updateApprover: boolean };
 
 export function listTeamMembers(workspaceId: string): TeamMember[] {
-  const rows = getDb().prepare("select u.id as userId, u.email, u.display_name as name, m.role, m.is_blocked as isBlocked from workspace_memberships m join users u on u.id = m.user_id where m.workspace_id = ? order by case m.role when 'owner' then 0 when 'admin' then 1 when 'analyst' then 2 else 3 end, u.display_name").all(workspaceId) as Array<Omit<TeamMember, "isBlocked"> & { isBlocked: number }>;
-  return rows.map(({ isBlocked, ...member }) => ({ ...member, isBlocked: isBlocked === 1 }));
+  const db = getDb();
+  const rows = db.prepare("select u.id as userId, u.email, u.display_name as name, m.role, m.is_blocked as isBlocked from workspace_memberships m join users u on u.id = m.user_id where m.workspace_id = ? order by case m.role when 'owner' then 0 when 'admin' then 1 when 'analyst' then 2 else 3 end, u.display_name").all(workspaceId) as Array<Omit<TeamMember, "isBlocked" | "updateApprover"> & { isBlocked: number }>;
+  // Grants are written by the host-operator script (npm run updater:approver); the table may not exist yet.
+  const hasGrants = db.prepare("select 1 from sqlite_master where type = 'table' and name = 'update_approvers'").get();
+  const granted = new Set(hasGrants ? (db.prepare("select user_id from update_approvers").all() as Array<{ user_id: string }>).map((row) => row.user_id) : []);
+  return rows.map(({ isBlocked, ...member }) => ({
+    ...member,
+    isBlocked: isBlocked === 1,
+    updateApprover: isBlocked !== 1 && (member.role === "owner" || (member.role === "admin" && granted.has(member.userId))),
+  }));
 }
 
 export function addTeamMember(workspaceId: string, actorId: string, input: { email: string; name: string; role: TeamMember["role"]; password: string }) {

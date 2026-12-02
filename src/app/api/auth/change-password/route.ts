@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { recordAudit } from "@/lib/audit-store";
 import { getDb } from "@/lib/db";
 import { completeInitialPasswordChange } from "@/lib/password-bootstrap";
 import { checkRateLimit, clientKey } from "@/lib/rate-limit";
@@ -22,6 +23,7 @@ export async function POST(request: Request) {
   }
 
   const response = NextResponse.json({ authenticated: true });
+  recordAudit(session.workspaceId, session.userId, "Password changed", "user", session.userId, {}, request);
   response.cookies.set("vynmesh_session", `${session.userId}:${session.workspaceId}`, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 8 });
   response.cookies.delete("vynmesh_password_change");
   return response;

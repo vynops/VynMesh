@@ -1,4 +1,6 @@
 import type { Evidence } from "@/lib/mesh-store";
+import { requestAiWithUsage } from "@/lib/ai-usage";
+import { getDb } from "@/lib/db";
 import { getAiRuntimeConfig } from "@/lib/settings-store";
 
 export type GroundedAnswer = { answer: string; model: string };
@@ -17,12 +19,15 @@ export async function answerWithModel(question: string, evidence: Evidence[], wo
   const requestBody = anthropic
     ? { model: runtime.model, max_tokens: 2048, system, messages: [{ role: "user", content: user }] }
     : { model: runtime.model, temperature: 0, messages: [{ role: "system", content: system }, { role: "user", content: user }] };
-  const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(requestBody) });
+  const { response, payload: responsePayload } = await requestAiWithUsage(getDb(), {
+    workspaceId, provider: runtime.provider, model: runtime.model, endpoint,
+    init: { method: "POST", headers, body: JSON.stringify(requestBody) },
+  });
   if (!response.ok) throw new Error(`Model provider returned ${response.status}.`);
-  const payload = await response.json() as { choices?: Array<{ message?: { content?: string } }>; content?: Array<{ type?: string; text?: string }> };
+  const payload = responsePayload as { choices?: Array<{ message?: { content?: string } }>; content?: Array<{ type?: string; text?: string }> } | null;
   const answer = anthropic
-    ? payload.content?.find((item) => item.type === "text")?.text?.trim()
-    : payload.choices?.[0]?.message?.content?.trim();
+    ? payload?.content?.find((item) => item.type === "text")?.text?.trim()
+    : payload?.choices?.[0]?.message?.content?.trim();
   if (!answer) throw new Error("Model provider returned an empty answer.");
   return { answer, model: runtime.model };
 }

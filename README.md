@@ -45,6 +45,8 @@ The current implementation is a **single-node application** built with Next.js, 
 - [First Login and Permissions](#first-login-and-permissions)
 - [Production Setup](#production-setup)
 - [Configuration](#configuration)
+- [Settings and Audit Log](#settings-and-audit-log)
+- [Application updates](#application-updates)
 - [Using VynMesh](#using-vynmesh)
 - [Storage and Backups](#storage-and-backups)
 - [Development](#development)
@@ -68,8 +70,10 @@ The current implementation is a **single-node application** built with Next.js, 
 | **Data handling** | Local raw/curated storage and PII masking for searchable content and answer evidence |
 | **Team management** | Owner, admin, analyst, and viewer roles; block/unblock non-admin workspace memberships |
 | **Account bootstrap** | Initial local accounts with mandatory password change before application access |
-| **Workspace settings** | Configure AI endpoint, model, and API key through the browser |
-| **Operational controls** | Audit events, ingestion retries and dead-letter records, request rate limiting, and security headers |
+| **Workspace settings** | Separate AI provider, workspace retention, security, Audit Log, and About tabs |
+| **Audit Log** | Workspace-scoped, administrator-only activity history with filtering and refresh |
+| **Application updates** | Signed release verification in Settings; installation disabled by default, owner approval by default, optional operator-authorized admin approval, and an independent recovery worker |
+| **Operational controls** | Persistent audit events, ingestion retries and dead-letter records, request rate limiting, and security headers |
 
 ## Supported Sources
 
@@ -117,6 +121,7 @@ The Next.js application serves the dashboard and API. SQLite stores users, membe
 ## Requirements
 
 - **Node.js 22 or newer**, with npm.
+- **Node.js 24 or newer for the optional release/updater tooling**; see [updater setup and limitations](docs/UPDATER.md).
 - **Git** to clone the repository.
 - A writable application directory and local disk for the database and ingested files.
 - Network access to install dependencies and reach any configured connectors or AI endpoint.
@@ -157,12 +162,14 @@ Existing installations with the legacy seeded Demo Analyst owner are migrated to
 
 | Role | Intended access |
 |---|---|
-| **Owner** | Workspace administration, source management, investigations, and ownership management |
-| **Admin** | Team/settings administration and source management; cannot assign or manage ownership |
+| **Owner** | Workspace administration, source management, investigations, ownership management, and default authority to approve application updates |
+| **Admin** | Team/settings administration and source management; cannot assign or manage ownership. Can approve application updates only after the host operator authorizes the account |
 | **Analyst** | Read workspace data and create investigations; cannot upload, sync, or administer sources, teams, or settings |
 | **Viewer** | Read-only access to workspace data and existing investigations |
 
 Admins and owners can block/unblock **analyst and viewer** memberships from **Team**. Blocking denies access to that workspace, including through existing sessions. Owner/admin targets cannot be blocked; unblock a member before promoting them to an administrative role.
+
+An update approver must also confirm the exact release and re-enter a local password. OIDC-only accounts without a local password cannot approve. See [Application updates](#application-updates) and the [operator guide](docs/UPDATER.md).
 
 ## Production Setup
 
@@ -212,15 +219,33 @@ For subsequent code updates, back up persistent data, install dependencies, and 
 
 Without a configured endpoint and API key, Ask AI still returns matching evidence with a retrieval summary; it does not generate an LLM answer.
 
-For model-generated answers, open **Settings**, choose an **OpenAI-compatible chat-completions endpoint**, enter its model ID and API key, test the connection, and save. The runtime sends retrieved evidence to that endpoint with a request to cite sources.
+For model-generated answers, open **Settings**, choose a provider, enter its model ID and API key, test the connection, and save. Built-in providers use their fixed provider endpoint; Custom / Self-hosted also requires an endpoint URL. The runtime sends retrieved evidence to that provider with a request to cite sources.
 
-Provider presets do not imply protocol translation. A provider with a different native API requires an OpenAI-compatible gateway. Review answers and citations before acting on them.
+Built-in provider integrations use each provider's API protocol. Custom / Self-hosted endpoints must accept OpenAI-compatible chat-completions requests. Review answers and citations before acting on them.
 
 For operator-managed configuration, `MODEL_ENDPOINT`, `MODEL_NAME`, and `MODEL_API_KEY` provide an environment fallback when no complete workspace AI configuration is saved.
 
+### Settings and Audit Log
+
+The **Settings** page is divided into **AI provider**, **Workspace**, **Security**, **Audit Log**, and **About** tabs. AI provider and retention changes use the page's Save button. Tabs can be linked directly, for example `/settings#audit` or `/settings#about`.
+
+The **AI provider** tab shows workspace-scoped request and provider-reported token totals for today (UTC), all time, and the last seven UTC dates by provider and configured model. Counts include Ask AI and provider connection-test attempts, including failed attempts; local retrieval-only answers do not call a model. Missing provider usage is shown as unavailable or a partial total, not zero. Tracking begins with this feature, so earlier usage cannot be reconstructed; totals are not a billing report. Usage metadata is stored in the automatically created `ai_usage_events` SQLite table without prompts, responses, endpoints, or API keys.
+
+The **Audit Log** tab is visible to workspace owners and admins. It shows the latest 200 events for the current workspace, newest first, and supports filtering and manual refresh. The compact table wraps long values and stacks entries on narrow screens, using one bounded scroll area. Events include sign-in/out, password changes, settings changes, team membership changes, source ingestion and management, investigations, and update checks/approvals. Existing events remain in SQLite and may not include an IP address.
+
+IP addresses are recorded from the `X-Forwarded-For` request header when present. Only expose the application through a trusted reverse proxy that overwrites this header; direct access or an untrusted proxy can make the recorded address unreliable. The Audit Log is not tamper-proof or a substitute for exporting records to a separately controlled audit system.
+
+### Application updates
+
+Settings → **About** displays installed release identity and performs read-only verification against signed GitHub releases. Release packages include commit/date metadata and per-file SHA-256 hashes. Installation requires a trusted baseline, conflict-free verification, explicit per-release approval, and an independent worker. It does not install dependencies or migrations and must preserve client data, configuration, and secrets.
+
+**Installation is disabled by default.** Owners may approve by default; admins must be authorized by the host operator with `npm run updater:approver -- grant <email-or-user-id>`. Grant/revoke requires server shell access (run from the app directory) and stores the grant in `data/vynmesh.db`; it works before the updater is configured and never enables installation. Do not configure or enable the worker before completing the isolated target-platform validation and approval described in [docs/UPDATER.md](docs/UPDATER.md).
+
+**Deployment status (2026-12-02):** the updated application is deployed and PM2 is online. The production host is running Node.js 20.20.2, below this project's documented Node.js 22+ requirement and the updater tooling's Node.js 24+ requirement. No updater config is set, so a trusted baseline is not available and installation remains disabled. The updater health endpoint currently returns HTTP 503 because this deployment was not built with a verified 40-character release commit (`VYNMESH_BUILD_COMMIT`); do not treat it as a successful updater health check.
+
 ### Secrets
 
-Keep the generated `CONNECTOR_CONFIG_KEY` stable. It protects stored connector and AI credentials; replacing or losing it can make existing credentials unreadable. Environment files and application data are excluded from Git. Back up the key securely with the data, not in source control.
+`CONNECTOR_CONFIG_KEY` must be available to the production server before saving connector or AI credentials. `npm run setup:production` creates it in `.env.production` if it is missing; for other deployment methods, configure the same variable in the server's environment. Keep the key stable: replacing or losing it can make saved credentials unreadable. Environment files and application data are excluded from Git. Back up the key securely with the data, not in source control.
 
 ## Using VynMesh
 
@@ -238,6 +263,8 @@ Keep the generated `CONNECTOR_CONFIG_KEY` stable. It protects stored connector a
 | `/ask` | Ask AI |
 | `/team` | Team administration |
 | `/settings` | Workspace settings |
+| `/settings#audit` | Settings → Audit Log |
+| `/settings#about` | Settings → About |
 | `/login` | Sign in |
 | `/change-password` | Initial password rotation |
 
@@ -266,13 +293,19 @@ PII masking for catalog/search evidence does not remove sensitive values from ra
 | `npm run start` | Start an already-built application on port 3090 |
 | `npm test` | Run the Node.js test suite |
 | `npm run lint` | Run ESLint |
+| `npm run release:package` | Create a signed release package; see [publisher setup](docs/UPDATER.md) |
+| `npm run updater:baseline -- <package> --trust-installed-release` | Provision an initial trusted baseline while installation is disabled |
+| `npm run updater:worker` | Run the independent installer worker; requires Node.js 24+, operator setup, and approval |
+| `npm run updater:approver -- list` | List owners and operator-authorized update admins |
+| `npm run updater:approver -- grant <email-or-user-id>` | Authorize an unblocked workspace admin to approve updates (host operator only) |
+| `npm run updater:approver -- revoke <email-or-user-id>` | Revoke an admin's update-approval authorization |
 
 ### Project structure
 
 ```text
 src/app/       Dashboard, feature screens, and API routes
 src/lib/       Authentication, connectors, ingestion, catalog, and AI logic
-scripts/       Installation bootstrap
+scripts/       Setup, release packaging, and updater/operator tools
 tests/         Focused regression tests
 docs/          Architecture and operational reference
 public/        Static assets and branding
@@ -293,12 +326,13 @@ data/          Runtime storage (not committed)
 | Ask AI returns only a retrieval summary | Configure an endpoint and API key in Settings for model-generated answers |
 | AI provider rejects a request | Confirm the full chat-completions URL, model ID, key, and OpenAI-compatible protocol |
 | Stored secrets cannot be decrypted | Restore the original encryption key from the secured configuration backup |
+| Updater reports unknown release or HTTP 503 health | Check the pinned baseline and `VYNMESH_BUILD_COMMIT`; use a verified full release commit, never a placeholder or guessed SHA |
 
 ## Current Limitations and Roadmap
 
-**Implemented:** Single-node ingestion, local storage, full-text retrieval, evidence-backed investigations, optional model calls, workspace role checks, team blocking, and initial-password rotation.
+**Implemented:** Single-node ingestion, local storage, full-text retrieval, evidence-backed investigations, optional model calls, workspace role checks, team blocking, initial-password rotation, workspace audit history, and signed release verification with disabled-by-default installation.
 
-**Not a completed enterprise platform:** Distributed workers, resumable ingestion with backpressure, a shared rate-limit store, a multi-node database, vector retrieval, Iceberg/Parquet lakehouse storage, advanced policy enforcement, and independently certified compliance remain outside the current baseline.
+**Not a completed enterprise platform:** The updater has not passed isolated Ubuntu/PM2 installation, failure, and rollback acceptance testing; production update installation is therefore not configured or enabled. Distributed workers, resumable ingestion with backpressure, a shared rate-limit store, a multi-node database, vector retrieval, Iceberg/Parquet lakehouse storage, advanced policy enforcement, and independently certified compliance remain outside the current baseline.
 
 The product roadmap follows five phases:
 
