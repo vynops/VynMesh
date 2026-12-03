@@ -1,0 +1,54 @@
+name: Package signed release
+
+# Attaches a signed vynmesh-release.json to each published release.
+# Requirements: repository secret VYNMESH_RELEASE_SIGNING_KEY (Ed25519 private key PEM) and the
+# line "VYNMESH_DATA_COMPATIBLE: true" in the release notes. After fixing either, re-run this job.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Sign and attach release package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          SIGNING_KEY: ${{ secrets.VYNMESH_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          asset=vynmesh-release.json
+          body=$(gh release view "$TAG" --json body --jq .body)
+          grep -q 'VYNMESH_DATA_COMPATIBLE: true' <<<"$body" ||
+            { echo "::error::Add 'VYNMESH_DATA_COMPATIBLE: true' to the release notes, then re-run this job."; exit 1; }
+          [ -n "$SIGNING_KEY" ] || { echo "::error::Repository secret VYNMESH_RELEASE_SIGNING_KEY is not set."; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/signing-key.pem"; trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          # Compatible baselines: the previous signed release plus everything it was compatible with.
+          from=""
+          for t in $(gh release list --exclude-drafts --limit 50 --json tagName --jq '.[].tagName'); do
+            [ "$t" = "$TAG" ] && continue
+            if gh release download "$t" --pattern "$asset" --output "$RUNNER_TEMP/previous.json" --clobber 2>/dev/null; then
+              from=$(node -e 'const m=JSON.parse(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).manifest);console.log([...new Set([m.commit,...m.compatibility.from])].join(","))' "$RUNNER_TEMP/previous.json")
+              break
+            fi
+          done
+          [ -n "$from" ] || { echo "::error::No earlier signed $asset found to define the compatible baseline."; exit 1; }
+          echo "Compatible from: $from"
+          RELEASE_VERSION="$TAG" RELEASE_COMPATIBLE_FROM="$from" RELEASE_DATA_COMPATIBLE=true RELEASE_ROLLBACK_SAFE=true \
+          RELEASE_COMPATIBILITY_STATEMENT="Publisher confirmed VYNMESH_DATA_COMPATIBLE: true for $TAG." \
+          RELEASE_SIGNING_KEY_FILE="$key" RELEASE_OUTPUT="$RUNNER_TEMP/$asset" node scripts/package-release.mjs
+          sha256sum "$RUNNER_TEMP/$asset"
+          gh release upload "$TAG" "$RUNNER_TEMP/$asset" --clobber
