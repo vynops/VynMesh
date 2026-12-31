@@ -346,20 +346,26 @@ export async function checkLatest(config: UpdaterConfig) {
  * or the legacy approverUserIds config list).
  * Reads the live membership so demotion, blocking or removal revokes pending approvals.
  */
+/** Opens the application database (PostgreSQL when VYNMESH_DATABASE_URL is set). Loaded lazily so release packaging needs no native dependencies. */
+async function openApproverDatabase(root: string) {
+  if (process.env.VYNMESH_DATABASE_URL) {
+    const { PostgresDb } = await import("./sql/postgres.ts");
+    return new PostgresDb({ connectionString: process.env.VYNMESH_DATABASE_URL, max: 1 });
+  }
+  const { SqliteDb } = await import("./sql/sqlite.ts");
+  return new SqliteDb(path.join(root, "data", "vynmesh.db"), { readonly: true });
+}
 export async function authorizeApprover(config: Pick<UpdaterConfig, "root" | "approverUserIds">, userId: string, workspaceId: string): Promise<"owner" | "admin"> {
-  // Loaded lazily so release packaging does not require installed native dependencies.
-  const { default: Database } = await import("better-sqlite3");
-  const db = new Database(path.join(config.root, "data", "vynmesh.db"), { readonly: true, fileMustExist: true });
+  const db = await openApproverDatabase(config.root);
   try {
-    const row = db.prepare("select role from workspace_memberships where workspace_id = ? and user_id = ? and is_blocked = 0")
-      .get(workspaceId, userId) as { role: string } | undefined;
+    const row = await db.get<{ role: string }>("select role from workspace_memberships where workspace_id = ? and user_id = ? and is_blocked = 0", [workspaceId, userId]);
     if (row?.role === "owner") return "owner";
     if (row?.role === "admin") {
       if (config.approverUserIds.includes(userId)) return "admin";
-      const table = db.prepare("select 1 from sqlite_master where type = 'table' and name = 'update_approvers'").get();
-      if (table && db.prepare("select 1 from update_approvers where user_id = ?").get(userId)) return "admin";
+      const { tableExists } = await import("./sql/dialect.ts");
+      if (await tableExists(db, "update_approvers") && await db.get("select 1 as found from update_approvers where user_id = ?", [userId])) return "admin";
     }
-  } finally { db.close(); }
+  } finally { await db.close(); }
   throw new Error("Only workspace owners, or admins authorized by the host operator, can approve host updates.");
 }
 export async function approveCandidate(config: UpdaterConfig, id: string, userId: string, workspaceId: string) {

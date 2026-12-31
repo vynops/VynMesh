@@ -11,14 +11,14 @@ import { addSource, createIndexDb, doc, ingest } from "./helpers/index-db.ts";
 
 process.env.CONNECTOR_CONFIG_KEY ??= "test-connector-key";
 
-test("record ACLs hide items from users who are not listed, but not from admins", () => {
-  const db = createIndexDb();
-  addSource(db, "docs");
-  ingest(db, "docs", [{ ...doc("secret.txt", "Merger plan for project falcon"), allowedPrincipals: ["Alice@Example.com"] }, doc("open.txt", "Public note about project falcon")]);
-  const search = (role: string, email?: string) => hybridSearch(db, { workspaceId: "ws", question: "project falcon", filters: { principals: recordPrincipals(role, email) } }).map((chunk) => chunk.title).sort();
-  assert.deepEqual(search("viewer", "bob@example.com"), ["open.txt"]);
-  assert.deepEqual(search("viewer", "alice@example.com"), ["open.txt", "secret.txt"]);
-  assert.deepEqual(search("admin"), ["open.txt", "secret.txt"]);
+test("record ACLs hide items from users who are not listed, but not from admins", async () => {
+  const db = await createIndexDb();
+  await addSource(db, "docs");
+  await ingest(db, "docs", [{ ...doc("secret.txt", "Merger plan for project falcon"), allowedPrincipals: ["Alice@Example.com"] }, doc("open.txt", "Public note about project falcon")]);
+  const search = async (role: string, email?: string) => (await hybridSearch(db, { workspaceId: "ws", question: "project falcon", filters: { principals: recordPrincipals(role, email) } })).map((chunk) => chunk.title).sort();
+  assert.deepEqual(await search("viewer", "bob@example.com"), ["open.txt"]);
+  assert.deepEqual(await search("viewer", "alice@example.com"), ["open.txt", "secret.txt"]);
+  assert.deepEqual(await search("admin"), ["open.txt", "secret.txt"]);
 });
 
 test("Graph permissions map to user emails, groups, and org-wide links", () => {
@@ -40,29 +40,29 @@ test("S3 reader copies an ACL tag onto records", async () => {
   assert.deepEqual(records[0].allowedPrincipals, ["alice@example.com", "bob@example.com"]);
 });
 
-test("revealing masked values needs the unmask role and a reason, and is audited", () => {
-  const db = createIndexDb();
-  addSource(db, "hr");
-  ingest(db, "hr", [doc("emp-1", "name: Ann. salary: [masked]")]);
-  db.prepare("update sources set unmask_role = 'admin' where id = 'hr'").run();
-  db.prepare("update catalog_records set masked_original = ? where source_id = 'hr'").run(encryptConfig({ title: "emp-1", content: "name: Ann. salary: 90000" }));
-  const recordId = (db.prepare("select id from catalog_records where source_id = 'hr'").get() as { id: string }).id;
+test("revealing masked values needs the unmask role and a reason, and is audited", async () => {
+  const db = await createIndexDb();
+  await addSource(db, "hr");
+  await ingest(db, "hr", [doc("emp-1", "name: Ann. salary: [masked]")]);
+  await db.run("update sources set unmask_role = 'admin' where id = 'hr'");
+  await db.run("update catalog_records set masked_original = ? where source_id = 'hr'", [encryptConfig({ title: "emp-1", content: "name: Ann. salary: 90000" })]);
+  const recordId = (await db.get<{ id: string }>("select id from catalog_records where source_id = 'hr'"))!.id;
   const request = { workspaceId: "ws", userId: "u1", recordId, reason: "payroll audit" };
-  assert.throws(() => revealMaskedRecord(db, { ...request, role: "analyst" }), (error: { status?: number }) => error.status === 403);
-  assert.throws(() => revealMaskedRecord(db, { ...request, role: "admin", reason: "x" }), (error: { status?: number }) => error.status === 400);
-  assert.match(revealMaskedRecord(db, { ...request, role: "admin" }).content, /90000/);
-  const audit = db.prepare("select action, details from audit_events where action = 'Masked values revealed'").get() as { details: string };
+  await assert.rejects(async () => revealMaskedRecord(db, { ...request, role: "analyst" }), (error: { status?: number }) => error.status === 403);
+  await assert.rejects(async () => revealMaskedRecord(db, { ...request, role: "admin", reason: "x" }), (error: { status?: number }) => error.status === 400);
+  assert.match((await revealMaskedRecord(db, { ...request, role: "admin" })).content, /90000/);
+  const audit = (await db.get<{ details: string }>("select action, details from audit_events where action = 'Masked values revealed'"))!;
   assert.match(audit.details, /payroll audit/);
 });
 
-test("catalog lists fields with masked and sensitive hints, scoped to readable sources", () => {
-  const db = createIndexDb();
-  addSource(db, "people");
-  addSource(db, "board");
-  db.prepare("update sources set masked_columns = '[\"salary\"]' where id = 'people'").run();
-  db.prepare("update sources set access_role = 'owner' where id = 'board'").run();
-  ingest(db, "people", [{ ...doc("p1", "row"), fields: ["name", "email", "salary"], domain: "structured" }]);
-  const catalog = buildCatalog(db, "ws", "analyst");
+test("catalog lists fields with masked and sensitive hints, scoped to readable sources", async () => {
+  const db = await createIndexDb();
+  await addSource(db, "people");
+  await addSource(db, "board");
+  await db.run("update sources set masked_columns = '[\"salary\"]' where id = 'people'");
+  await db.run("update sources set access_role = 'owner' where id = 'board'");
+  await ingest(db, "people", [{ ...doc("p1", "row"), fields: ["name", "email", "salary"], domain: "structured" }]);
+  const catalog = await buildCatalog(db, "ws", "analyst");
   assert.deepEqual(catalog.map((source) => source.id), ["people"]);
   const fields = Object.fromEntries(catalog[0].fields.map((field) => [field.name, field]));
   assert.equal(fields.salary.masked, true);

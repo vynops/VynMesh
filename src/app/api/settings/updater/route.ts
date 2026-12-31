@@ -63,23 +63,23 @@ export async function POST(request: Request) {
     }
     if (body.action === "verify") {
       const result = await checkLatest(config);
-      recordAudit(session.workspaceId, session.userId, "Update check run", "release", null, {}, request);
+      await recordAudit(session.workspaceId, session.userId, "Update check run", "release", null, {}, request);
       return Response.json(result);
     }
     if (body.action === "approve" && "id" in body && typeof body.id === "string" &&
       "approval" in body && body.approval === "INSTALL THIS RELEASE") {
-      if (!checkRateLimit(`update-approval:${session.userId}`, 5, 60_000)) {
+      if (!await checkRateLimit(`update-approval:${session.userId}`, 5, 60_000)) {
         return Response.json({ error: "Too many approval attempts. Try again later." }, { status: 429 });
       }
       try { await authorizeApprover(config, session.userId, session.workspaceId); }
       catch (error) { return Response.json({ error: error instanceof Error ? error.message : "Not authorized to approve host updates." }, { status: 403 }); }
       const current = await getCurrentUser();
-      const confirmed = "password" in body && typeof body.password === "string" ? authenticate(current.email, body.password) : null;
+      const confirmed = "password" in body && typeof body.password === "string" ? await authenticate(current.email, body.password) : null;
       if (!confirmed || confirmed.userId !== session.userId || confirmed.mustChangePassword) {
         return Response.json({ error: "Confirm your current local administrator password to approve installation." }, { status: 403 });
       }
       const approved = await approveCandidate(config, body.id, session.userId, session.workspaceId);
-      recordAudit(session.workspaceId, session.userId, "Update installation approved", "release", body.id, { as: approved.approvedRole }, request);
+      await recordAudit(session.workspaceId, session.userId, "Update installation approved", "release", body.id, { as: approved.approvedRole }, request);
       return Response.json(approved);
     }
     return Response.json({ error: "Explicit approval of a verified release is required." }, { status: 400 });

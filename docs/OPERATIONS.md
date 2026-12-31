@@ -11,7 +11,16 @@ installs dependencies, runs migrations or restores client data.
 
 VynMesh persists its catalog, workspaces, memberships, investigations, citations, and audit events in an embedded SQLite database at `data/vynmesh.db`, using `better-sqlite3` (pinned to 12.9.0: the newest release with prebuilt binaries for both Node 20 on linux-arm64 and Node 24 on Windows; 12.10+ has no linux-arm64 Node 20 binary and Ubuntu 20.04's g++ 9 cannot compile it). No external database server is required to run the application. The schema and seed rows are created on start, and schema changes run as **versioned migrations** (`MIGRATIONS` in `src/lib/schema.ts`, recorded in the `schema_migrations` table, one transaction each; a failed migration rolls back and stops startup). Back up the database before upgrading.
 
-This is appropriate for a single-node demo or pilot. Before a multi-instance production deployment, replace `src/lib/db.ts` with a networked database (for example PostgreSQL) behind the same function signatures, since SQLite does not support concurrent writers across processes or hosts.
+SQLite suits a single node. For several app instances, or a database managed separately from the app server, set `VYNMESH_DATABASE_URL=postgres://user:password@host:5432/vynmesh` and VynMesh uses PostgreSQL instead (PostgreSQL 14+). The same schema and migrations run on both. If the `vector` extension (pgvector) is available and the database user may create it, migration 5 adds `record_chunks.embedding_vec` and vector search runs inside PostgreSQL; without it, search falls back to comparing vectors in the app, as on SQLite. `VYNMESH_DATABASE_POOL` sets the connection pool size (default 10).
+
+### Moving an existing SQLite install to PostgreSQL
+
+The SQLite file is only read, never changed, so switching back means removing `VYNMESH_DATABASE_URL` and restarting.
+
+1. Create an empty PostgreSQL database and user. Optionally run `create extension vector;` as an administrator.
+2. Stop VynMesh. Start it once with `VYNMESH_DATABASE_URL` set so it creates the schema, then stop it again.
+3. Copy the data: `node scripts/migrate-sqlite-to-postgres.mjs --from data/vynmesh.db --to "$VYNMESH_DATABASE_URL"`. It copies every table in one transaction, resets ID sequences, fills native vectors, and checks row counts per table; on any mismatch it rolls back. Use `--replace` to overwrite a target that already has sources or records.
+4. Start VynMesh with `VYNMESH_DATABASE_URL` set and sign in with your existing accounts.
 
 ## Data lake
 
@@ -78,6 +87,8 @@ Every record is split into overlapping chunks (`record_chunks`, ~1,200 character
 | `VYNMESH_CONNECTOR_TIMEOUT_MS` | `30000` | HTTP request timeout for connectors |
 | `VYNMESH_QUERY_TIMEOUT_MS` | `60000` | SQL statement timeout |
 | `VYNMESH_MIN_COSINE` | `0.3` | Minimum similarity for vector-only matches |
+| `VYNMESH_DATABASE_URL` | unset | PostgreSQL connection string; unset uses SQLite at `data/vynmesh.db` |
+| `VYNMESH_DATABASE_POOL` | `10` | PostgreSQL connection pool size |
 | `VYNMESH_SESSION_SECRET` | generated | Session cookie signing key (32+ characters). **Set it in production.** If unset, a random key is stored in `data/.session-secret`. Changing it signs everyone out |
 | `VYNMESH_SQL_TIMEOUT_MS` | `10000` | Statement timeout for text-to-SQL on PostgreSQL |
 | `VYNMESH_LAKE_DRIVER` | `local` | Lake storage driver: `local` or `s3` |

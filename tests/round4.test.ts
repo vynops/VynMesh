@@ -4,13 +4,15 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import Database from "better-sqlite3";
+import type { Db } from "../src/lib/sql/types.ts";
 import { explainConfidence } from "../src/lib/answering.ts";
 import { createApiToken, listApiTokens, revokeApiToken, verifyApiToken } from "../src/lib/api-tokens.ts";
 import { NO_SOURCES, listCollections, resolveScope, saveCollection } from "../src/lib/collections.ts";
 import { BUILT_IN_KINDS, getConnector, readWithConnector } from "../src/lib/connector-sdk.ts";
 import { handleMcpMessage, type McpTool } from "../src/lib/mcp-protocol.ts";
-import { sqliteRateLimitStore } from "../src/lib/rate-limit.ts";
+import { sqlRateLimitStore } from "../src/lib/rate-limit.ts";
+import { execDdl } from "../src/lib/sql/dialect.ts";
+import { SqliteDb } from "../src/lib/sql/sqlite.ts";
 import { applyRetention } from "../src/lib/retention.ts";
 import { migratePlatformSchema, SCHEMA_SQL } from "../src/lib/schema.ts";
 import { encryptWebhookSecret, forwardAuditEvents, toSyslogLine, validateSyslogTarget, validateWebhookUrl } from "../src/lib/siem.ts";
@@ -19,29 +21,29 @@ import { addSource, createIndexDb, doc, ingest } from "./helpers/index-db.ts";
 
 process.env.CONNECTOR_CONFIG_KEY ??= "test-key-for-round4";
 
-function addUser(db: Database.Database, id: string, role = "analyst") {
-  db.prepare("insert into users (id, email, display_name) values (?, ?, ?)").run(id, `${id}@example.com`, id);
-  db.prepare("insert into workspace_memberships (workspace_id, user_id, role) values ('ws', ?, ?)").run(id, role);
+async function addUser(db: Db, id: string, role = "analyst") {
+  await db.run("insert into users (id, email, display_name) values (?, ?, ?)", [id, `${id}@example.com`, id]);
+  await db.run("insert into workspace_memberships (workspace_id, user_id, role) values ('ws', ?, ?)", [id, role]);
 }
 
-function audit(db: Database.Database, action: string) {
-  db.prepare("insert into audit_events (workspace_id, user_id, action, resource_type) values ('ws', null, ?, 'test')").run(action);
+async function audit(db: Db, action: string) {
+  await db.run("insert into audit_events (workspace_id, user_id, action, resource_type) values ('ws', null, ?, 'test')", [action]);
 }
 
-test("A-19: rate limits are shared by every process using the same database", () => {
+test("A-19: rate limits are shared by every process using the same database", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "vm-rl-"));
   const file = path.join(dir, "rl.db");
-  const first = new Database(file);
-  first.exec(SCHEMA_SQL); migratePlatformSchema(first);
-  const second = new Database(file);
+  const first = new SqliteDb(file);
+  await execDdl(first, SCHEMA_SQL); await migratePlatformSchema(first);
+  const second = new SqliteDb(file);
   try {
-    const a = sqliteRateLimitStore(first);
-    const b = sqliteRateLimitStore(second);
-    assert.equal(a.hit("login:1.2.3.4", 60_000, 1_000), 1);
-    assert.equal(b.hit("login:1.2.3.4", 60_000, 2_000), 2);
-    assert.equal(a.hit("login:1.2.3.4", 60_000, 3_000), 3);
-    assert.equal(b.hit("login:1.2.3.4", 60_000, 70_000), 1, "window resets after it expires");
-  } finally { first.close(); second.close(); rmSync(dir, { recursive: true, force: true }); }
+    const a = sqlRateLimitStore(first);
+    const b = sqlRateLimitStore(second);
+    assert.equal(await a.hit("login:1.2.3.4", 60_000, 1_000), 1);
+    assert.equal(await b.hit("login:1.2.3.4", 60_000, 2_000), 2);
+    assert.equal(await a.hit("login:1.2.3.4", 60_000, 3_000), 3);
+    assert.equal(await b.hit("login:1.2.3.4", 60_000, 70_000), 1, "window resets after it expires");
+  } finally { await first.close(); await second.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("C-9: confidence explains itself and drops for conflicts and stale evidence", () => {
@@ -54,50 +56,50 @@ test("C-9: confidence explains itself and drops for conflicts and stale evidence
   assert.equal(explainConfidence({ ...base, declined: true, citedCount: 0 }).level, "low");
 });
 
-test("D-8: AI calls are traced with prompt version and linked to the saved answer", () => {
-  const db = createIndexDb();
-  const id = recordTrace(db, { workspaceId: "ws", purpose: "answer", provider: "openai-compatible", model: "m", evidenceIds: ["r1"], masking: { maskedColumns: { s: ["email"] } }, status: "ok", latencyMs: 12 });
-  linkTraces(db, "ws", [id], "investigation-1");
-  const [trace] = tracesForInvestigation(db, "ws", "investigation-1");
+test("D-8: AI calls are traced with prompt version and linked to the saved answer", async () => {
+  const db = await createIndexDb();
+  const id = await recordTrace(db, { workspaceId: "ws", purpose: "answer", provider: "openai-compatible", model: "m", evidenceIds: ["r1"], masking: { maskedColumns: { s: ["email"] } }, status: "ok", latencyMs: 12 });
+  await linkTraces(db, "ws", [id], "investigation-1");
+  const [trace] = await tracesForInvestigation(db, "ws", "investigation-1");
   assert.equal(trace.promptVersion, "grounded-answer-v3");
   assert.deepEqual(trace.evidenceIds, ["r1"]);
   assert.deepEqual(trace.masking, { maskedColumns: { s: ["email"] } });
 });
 
-test("D-9: retention deletes old answers and purged records, except under legal hold or when cited", () => {
-  const db = createIndexDb();
-  addSource(db, "s1");
-  ingest(db, "s1", [doc("a", "alpha"), doc("b", "bravo"), doc("c", "charlie")]);
-  const [cited, purged] = ["a", "b"].map((locator) => (db.prepare("select id from catalog_records where source_id = 's1' and title = ?").get(locator) as { id: string }).id);
-  db.prepare("update catalog_records set removed_at = '2020-01-01 00:00:00' where id in (?, ?)").run(cited, purged);
-  db.prepare("update sources set retention_days = 30 where id = 's1'").run();
-  db.prepare("insert into workspace_settings (workspace_id, answer_retention_days) values ('ws', 90)").run();
-  db.prepare("insert into investigations (id, workspace_id, user_id, question, created_at) values ('old', 'ws', 'u', 'q', '2020-01-01 00:00:00'), ('new', 'ws', 'u', 'q', datetime('now'))").run();
-  db.prepare("insert into investigation_evidence (investigation_id, record_id, relevance, excerpt, citation) values ('new', ?, 1, 'x', '[1]')").run(cited);
-  db.prepare("insert into investigation_evidence (investigation_id, record_id, relevance, excerpt, citation) values ('old', ?, 1, 'x', '[1]')").run(purged);
+test("D-9: retention deletes old answers and purged records, except under legal hold or when cited", async () => {
+  const db = await createIndexDb();
+  await addSource(db, "s1");
+  await ingest(db, "s1", [doc("a", "alpha"), doc("b", "bravo"), doc("c", "charlie")]);
+  const [cited, purged] = await Promise.all(["a", "b"].map(async (locator) => (await db.get<{ id: string }>("select id from catalog_records where source_id = 's1' and title = ?", [locator]))!.id));
+  await db.run("update catalog_records set removed_at = '2020-01-01 00:00:00' where id in (?, ?)", [cited, purged]);
+  await db.run("update sources set retention_days = 30 where id = 's1'");
+  await db.run("insert into workspace_settings (workspace_id, answer_retention_days) values ('ws', 90)");
+  await db.run("insert into investigations (id, workspace_id, user_id, question, created_at) values ('old', 'ws', 'u', 'q', '2020-01-01 00:00:00'), ('new', 'ws', 'u', 'q', datetime('now'))");
+  await db.run("insert into investigation_evidence (investigation_id, record_id, relevance, excerpt, citation) values ('new', ?, 1, 'x', '[1]')", [cited]);
+  await db.run("insert into investigation_evidence (investigation_id, record_id, relevance, excerpt, citation) values ('old', ?, 1, 'x', '[1]')", [purged]);
 
-  db.prepare("update workspace_settings set legal_hold = 1").run();
-  assert.equal(applyRetention(db)[0].skippedForLegalHold, true);
-  assert.equal((db.prepare("select count(*) as n from investigations").get() as { n: number }).n, 2);
+  await db.run("update workspace_settings set legal_hold = 1");
+  assert.equal((await applyRetention(db))[0].skippedForLegalHold, true);
+  assert.equal((await db.get<{ n: number }>("select count(*) as n from investigations"))!.n, 2);
 
-  db.prepare("update workspace_settings set legal_hold = 0").run();
-  const [result] = applyRetention(db);
+  await db.run("update workspace_settings set legal_hold = 0");
+  const [result] = await applyRetention(db);
   assert.equal(result.answersDeleted, 1);
   assert.equal(result.recordsPurged, 1, "the record only cited by the deleted answer is purged; the one cited by a kept answer stays");
-  assert.ok(db.prepare("select 1 from catalog_records where id = ?").get(cited));
-  assert.equal(db.prepare("select 1 from catalog_records where id = ?").get(purged), undefined);
-  assert.equal((db.prepare("select count(*) as n from record_chunks where record_id = ?").get(purged) as { n: number }).n, 0);
-  assert.ok(db.prepare("select 1 from audit_events where action = 'Retention applied'").get());
+  assert.ok(await db.get("select 1 from catalog_records where id = ?", [cited]));
+  assert.equal(await db.get("select 1 from catalog_records where id = ?", [purged]), undefined);
+  assert.equal((await db.get<{ n: number }>("select count(*) as n from record_chunks where record_id = ?", [purged]))!.n, 0);
+  assert.ok(await db.get("select 1 from audit_events where action = 'Retention applied'"));
 
-  db.prepare("update sources set legal_hold = 1").run();
-  db.prepare("update catalog_records set removed_at = '2020-01-01 00:00:00' where title = 'c'").run();
-  assert.equal(applyRetention(db)[0].recordsPurged, 0, "source legal hold blocks purging");
+  await db.run("update sources set legal_hold = 1");
+  await db.run("update catalog_records set removed_at = '2020-01-01 00:00:00' where title = 'c'");
+  assert.equal((await applyRetention(db))[0].recordsPurged, 0, "source legal hold blocks purging");
 });
 
 test("D-11: audit events go to the webhook with an HMAC signature; the cursor only moves on success", async () => {
-  const db = createIndexDb();
-  db.prepare("insert into workspace_settings (workspace_id, siem_webhook_url, siem_webhook_secret) values ('ws', 'https://siem.example/ingest', ?)").run(encryptWebhookSecret("s3cret"));
-  audit(db, "one"); audit(db, "two");
+  const db = await createIndexDb();
+  await db.run("insert into workspace_settings (workspace_id, siem_webhook_url, siem_webhook_secret) values ('ws', 'https://siem.example/ingest', ?)", [encryptWebhookSecret("s3cret")]);
+  await audit(db, "one"); await audit(db, "two");
   let fail = true;
   const received: Array<{ body: string; headers: Record<string, string> }> = [];
   const fakeFetch = (async (_url: string, init: RequestInit) => {
@@ -107,7 +109,7 @@ test("D-11: audit events go to the webhook with an HMAC signature; the cursor on
   }) as typeof fetch;
 
   assert.equal(await forwardAuditEvents(db, { fetch: fakeFetch }), 0);
-  const failed = db.prepare("select siem_cursor, siem_last_error from workspace_settings").get() as { siem_cursor: number; siem_last_error: string };
+  const failed = (await db.get<{ siem_cursor: number; siem_last_error: string }>("select siem_cursor, siem_last_error from workspace_settings"))!;
   assert.equal(failed.siem_cursor, 0);
   assert.match(failed.siem_last_error, /503/);
 
@@ -126,50 +128,50 @@ test("D-11: syslog lines follow RFC 5424 and targets are validated", async () =>
   assert.equal(validateSyslogTarget("udp://10.0.0.5:514"), "udp://10.0.0.5:514");
   assert.throws(() => validateSyslogTarget("http://x:514"));
   assert.throws(() => validateWebhookUrl("file:///etc/passwd"));
-  const db = createIndexDb();
-  db.prepare("insert into workspace_settings (workspace_id, siem_syslog) values ('ws', 'udp://127.0.0.1:5514')").run();
-  audit(db, "one");
+  const db = await createIndexDb();
+  await db.run("insert into workspace_settings (workspace_id, siem_syslog) values ('ws', 'udp://127.0.0.1:5514')");
+  await audit(db, "one");
   const sent: string[][] = [];
   assert.equal(await forwardAuditEvents(db, { sendSyslog: async (_target, lines) => { sent.push(lines); } }), 1);
   assert.equal(sent[0].length, 1);
 });
 
-test("F-3/B-8: collections and owner filters narrow the scope; a filter that matches nothing matches nothing", () => {
-  const db = createIndexDb();
-  addUser(db, "admin", "admin");
-  addSource(db, "fin"); addSource(db, "hr"); addSource(db, "ops");
-  db.prepare("update sources set owner = 'Finance Team' where id = 'fin'").run();
-  db.prepare("update sources set access_role = 'admin' where id = 'hr'").run();
-  const id = saveCollection(db, "ws", "admin", { name: "Back office", sourceIds: ["fin", "hr", "missing"] });
-  assert.deepEqual(resolveScope(db, "ws", { collectionId: id }).sourceIds?.sort(), ["fin", "hr"]);
-  assert.deepEqual(resolveScope(db, "ws", { owner: "finance team" }).sourceIds, ["fin"]);
-  assert.deepEqual(resolveScope(db, "ws", { owner: "Finance Team", sourceIds: ["ops"] }).sourceIds, NO_SOURCES);
-  assert.deepEqual(resolveScope(db, "ws", { domains: ["unstructured", "bogus"], sinceDays: 7 }).domains, ["unstructured"]);
-  assert.equal(resolveScope(db, "ws", {}).sourceIds, undefined);
-  assert.deepEqual(listCollections(db, "ws", "viewer")[0].sourceIds, ["fin"], "viewers only see sources they may read");
-  assert.throws(() => saveCollection(db, "ws", "admin", { name: "Back office", sourceIds: [] }), /UNIQUE/);
+test("F-3/B-8: collections and owner filters narrow the scope; a filter that matches nothing matches nothing", async () => {
+  const db = await createIndexDb();
+  await addUser(db, "admin", "admin");
+  await addSource(db, "fin"); await addSource(db, "hr"); await addSource(db, "ops");
+  await db.run("update sources set owner = 'Finance Team' where id = 'fin'");
+  await db.run("update sources set access_role = 'admin' where id = 'hr'");
+  const id = await saveCollection(db, "ws", "admin", { name: "Back office", sourceIds: ["fin", "hr", "missing"] });
+  assert.deepEqual((await resolveScope(db, "ws", { collectionId: id })).sourceIds?.sort(), ["fin", "hr"]);
+  assert.deepEqual((await resolveScope(db, "ws", { owner: "finance team" })).sourceIds, ["fin"]);
+  assert.deepEqual((await resolveScope(db, "ws", { owner: "Finance Team", sourceIds: ["ops"] })).sourceIds, NO_SOURCES);
+  assert.deepEqual((await resolveScope(db, "ws", { domains: ["unstructured", "bogus"], sinceDays: 7 })).domains, ["unstructured"]);
+  assert.equal((await resolveScope(db, "ws", {})).sourceIds, undefined);
+  assert.deepEqual((await listCollections(db, "ws", "viewer"))[0].sourceIds, ["fin"], "viewers only see sources they may read");
+  await assert.rejects(async () => saveCollection(db, "ws", "admin", { name: "Back office", sourceIds: [] }), /UNIQUE|duplicate key/);
 });
 
-test("F-7: API tokens are stored hashed, follow the user's current role, and stop working when revoked, expired or blocked", () => {
-  const db = createIndexDb();
-  addUser(db, "ana", "analyst"); addUser(db, "vic", "viewer");
-  const { id, token } = createApiToken(db, "ws", "ana", "script");
+test("F-7: API tokens are stored hashed, follow the user's current role, and stop working when revoked, expired or blocked", async () => {
+  const db = await createIndexDb();
+  await addUser(db, "ana", "analyst"); await addUser(db, "vic", "viewer");
+  const { id, token } = await createApiToken(db, "ws", "ana", "script");
   assert.match(token, /^vm_/);
-  assert.equal(db.prepare("select 1 from api_tokens where token_hash = ?").get(token), undefined, "plaintext is never stored");
-  assert.equal(verifyApiToken(db, token)?.role, "analyst");
-  db.prepare("update workspace_memberships set role = 'viewer' where user_id = 'ana'").run();
-  assert.equal(verifyApiToken(db, token)?.role, "viewer");
-  assert.equal(listApiTokens(db, "ws", "vic", "viewer").length, 0, "non-admins only list their own tokens");
-  assert.throws(() => revokeApiToken(db, "ws", "vic", "viewer", id), /not found/);
-  db.prepare("update workspace_memberships set is_blocked = 1 where user_id = 'ana'").run();
-  assert.equal(verifyApiToken(db, token), null);
-  db.prepare("update workspace_memberships set is_blocked = 0 where user_id = 'ana'").run();
-  revokeApiToken(db, "ws", "ana", "viewer", id);
-  assert.equal(verifyApiToken(db, token), null);
-  const expired = createApiToken(db, "ws", "ana", "old", 1);
-  db.prepare("update api_tokens set expires_at = '2020-01-01 00:00:00' where id = ?").run(expired.id);
-  assert.equal(verifyApiToken(db, expired.token), null);
-  assert.equal(verifyApiToken(db, "not-a-token"), null);
+  assert.equal(await db.get("select 1 from api_tokens where token_hash = ?", [token]), undefined, "plaintext is never stored");
+  assert.equal((await verifyApiToken(db, token))?.role, "analyst");
+  await db.run("update workspace_memberships set role = 'viewer' where user_id = 'ana'");
+  assert.equal((await verifyApiToken(db, token))?.role, "viewer");
+  assert.equal((await listApiTokens(db, "ws", "vic", "viewer")).length, 0, "non-admins only list their own tokens");
+  await assert.rejects(async () => revokeApiToken(db, "ws", "vic", "viewer", id), /not found/);
+  await db.run("update workspace_memberships set is_blocked = 1 where user_id = 'ana'");
+  assert.equal(await verifyApiToken(db, token), null);
+  await db.run("update workspace_memberships set is_blocked = 0 where user_id = 'ana'");
+  await revokeApiToken(db, "ws", "ana", "viewer", id);
+  assert.equal(await verifyApiToken(db, token), null);
+  const expired = await createApiToken(db, "ws", "ana", "old", 1);
+  await db.run("update api_tokens set expires_at = '2020-01-01 00:00:00' where id = ?", [expired.id]);
+  assert.equal(await verifyApiToken(db, expired.token), null);
+  assert.equal(await verifyApiToken(db, "not-a-token"), null);
 });
 
 test("F-8: MCP server speaks JSON-RPC: initialize, tools/list, tools/call, notifications and errors", async () => {

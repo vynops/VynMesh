@@ -31,23 +31,23 @@ export async function GET(request: Request) {
     const email = claims.email;
     const name = claims.name ?? email;
 
-    const db = getDb();
+    const db = await getDb();
     // Ids hash the full issuer + subject so distinct IdP users can never collide.
     const subjectId = `user-oidc-${createHash("sha256").update(`${issuer}\n${claims.sub}`).digest("base64url").slice(0, 32)}`;
     // Accounts created before this scheme used a truncated subject; reuse one only when it also owns this verified email.
     const legacyId = `user-${Buffer.from(claims.sub).toString("base64url").slice(0, 24)}`;
-    const emailOwner = db.prepare("select id from users where lower(email) = lower(?)").get(email) as { id: string } | undefined;
+    const emailOwner = await db.get<{ id: string }>("select id from users where lower(email) = lower(?)", [email]);
     const userId = emailOwner?.id === legacyId ? legacyId : subjectId;
     if (emailOwner && emailOwner.id !== userId) throw new Error("An account with this email already exists. Ask an administrator to remove the local account before using single sign-on.");
-    db.prepare("insert into users (id, email, display_name) values (?, ?, ?) on conflict (id) do update set email = excluded.email, display_name = excluded.display_name").run(userId, email, name);
+    await db.run("insert into users (id, email, display_name) values (?, ?, ?) on conflict (id) do update set email = excluded.email, display_name = excluded.display_name", [userId, email, name]);
 
     const workspaceId = "workspace-northstar";
-    const memberCount = db.prepare("select count(*) as count from workspace_memberships where workspace_id = ?").get(workspaceId) as { count: number };
+    const memberCount = (await db.get<{ count: number }>("select count(*) as count from workspace_memberships where workspace_id = ?", [workspaceId]))!;
     const role = memberCount.count === 0 ? "owner" : process.env.OIDC_DEFAULT_ROLE === "analyst" ? "analyst" : "viewer";
-    db.prepare("insert into workspace_memberships (workspace_id, user_id, role) values (?, ?, ?) on conflict (workspace_id, user_id) do nothing").run(workspaceId, userId, role);
-    const membership = db.prepare("select is_blocked from workspace_memberships where workspace_id = ? and user_id = ?").get(workspaceId, userId) as { is_blocked: number } | undefined;
+    await db.run("insert into workspace_memberships (workspace_id, user_id, role) values (?, ?, ?) on conflict (workspace_id, user_id) do nothing", [workspaceId, userId, role]);
+    const membership = await db.get<{ is_blocked: number }>("select is_blocked from workspace_memberships where workspace_id = ? and user_id = ?", [workspaceId, userId]);
     if (!membership || membership.is_blocked) return NextResponse.redirect(new URL("/?error=Workspace+access+is+blocked.+Contact+an+administrator.", request.url));
-    db.prepare("insert into audit_events (workspace_id, user_id, action, resource_type, resource_id, details) values (?, ?, ?, ?, ?, ?)").run(workspaceId, userId, "Signed in via SSO", "user", userId, JSON.stringify({ email }));
+    await db.run("insert into audit_events (workspace_id, user_id, action, resource_type, resource_id, details) values (?, ?, ?, ?, ?, ?)", [workspaceId, userId, "Signed in via SSO", "user", userId, JSON.stringify({ email })]);
 
     const response = NextResponse.redirect(new URL("/", request.url));
     response.cookies.set(SESSION_COOKIE, createSessionToken(userId, workspaceId), sessionCookieOptions());

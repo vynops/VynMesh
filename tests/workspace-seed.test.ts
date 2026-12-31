@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import Database from "better-sqlite3";
+import { execDdl } from "../src/lib/sql/dialect.ts";
+import { createTestDb } from "./helpers/test-db.ts";
 import { hashPassword, verifyPassword } from "../src/lib/passwords.ts";
 import { seedWorkspaceOwner } from "../src/lib/workspace-seed.ts";
 
-function createDatabase(withLegacyOwner: boolean) {
-  const database = new Database(":memory:");
-  database.exec(`
+async function createDatabase(withLegacyOwner: boolean) {
+  const database = await createTestDb();
+  await execDdl(database, `
     create table users (
       id text primary key,
       email text not null unique,
@@ -22,40 +23,40 @@ function createDatabase(withLegacyOwner: boolean) {
     );
   `);
   if (withLegacyOwner) {
-    database.prepare("insert into users (id, email, display_name, password_hash, must_change_password) values (?, ?, ?, null, 0)").run("user-demo", "demo@vynmesh.local", "Demo Analyst");
-    database.prepare("insert into workspace_memberships values (?, ?, ?)").run("workspace-northstar", "user-demo", "owner");
+    await database.run("insert into users (id, email, display_name, password_hash, must_change_password) values (?, ?, ?, null, 0)", ["user-demo", "demo@vynmesh.local", "Demo Analyst"]);
+    await database.run("insert into workspace_memberships values (?, ?, ?)", ["workspace-northstar", "user-demo", "owner"]);
   }
   return database;
 }
 
-test("renames the legacy owner and preserves the password after rotation", () => {
-  const database = createDatabase(true);
-  seedWorkspaceOwner(database);
+test("renames the legacy owner and preserves the password after rotation", async () => {
+  const database = await createDatabase(true);
+  await seedWorkspaceOwner(database);
 
-  const owner = database.prepare("select email, display_name, password_hash, must_change_password from users where id = ?").get("user-demo") as { email: string; display_name: string; password_hash: string; must_change_password: number };
+  const owner = (await database.get<{ email: string; display_name: string; password_hash: string; must_change_password: number }>("select email, display_name, password_hash, must_change_password from users where id = ?", ["user-demo"]))!;
   assert.equal(owner.email, "owner@vynmesh.local");
   assert.equal(owner.display_name, "Mesh Owner");
   assert.equal(verifyPassword("changeme", owner.password_hash), true);
   assert.equal(owner.must_change_password, 1);
-  assert.equal((database.prepare("select role from workspace_memberships where user_id = ?").get("user-demo") as { role: string }).role, "owner");
+  assert.equal((await database.get<{ role: string }>("select role from workspace_memberships where user_id = ?", ["user-demo"]))!.role, "owner");
 
   const rotatedHash = hashPassword("a rotated owner password");
-  database.prepare("update users set password_hash = ?, must_change_password = 0 where id = ?").run(rotatedHash, "user-demo");
-  seedWorkspaceOwner(database);
-  const updatedOwner = database.prepare("select password_hash, must_change_password from users where id = ?").get("user-demo") as { password_hash: string; must_change_password: number };
+  await database.run("update users set password_hash = ?, must_change_password = 0 where id = ?", [rotatedHash, "user-demo"]);
+  await seedWorkspaceOwner(database);
+  const updatedOwner = (await database.get<{ password_hash: string; must_change_password: number }>("select password_hash, must_change_password from users where id = ?", ["user-demo"]))!;
   assert.equal(verifyPassword("a rotated owner password", updatedOwner.password_hash), true);
   assert.equal(updatedOwner.must_change_password, 0);
-  database.close();
+  await database.close();
 });
 
-test("fresh installs seed Mesh Owner with a forced password change", () => {
-  const database = createDatabase(false);
-  seedWorkspaceOwner(database);
+test("fresh installs seed Mesh Owner with a forced password change", async () => {
+  const database = await createDatabase(false);
+  await seedWorkspaceOwner(database);
 
-  const owner = database.prepare("select email, display_name, password_hash, must_change_password from users where id = ?").get("user-demo") as { email: string; display_name: string; password_hash: string; must_change_password: number };
+  const owner = (await database.get<{ email: string; display_name: string; password_hash: string; must_change_password: number }>("select email, display_name, password_hash, must_change_password from users where id = ?", ["user-demo"]))!;
   assert.equal(owner.email, "owner@vynmesh.local");
   assert.equal(owner.display_name, "Mesh Owner");
   assert.equal(verifyPassword("changeme", owner.password_hash), true);
   assert.equal(owner.must_change_password, 1);
-  database.close();
+  await database.close();
 });

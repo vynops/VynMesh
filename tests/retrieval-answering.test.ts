@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { assessEvidence, buildGroundedPrompt, computeConfidence, DECLINE_MESSAGE, extractiveAnswer, sanitizeEvidenceText, validateCitations } from "../src/lib/answering.ts";
 import { embedPendingChunks } from "../src/lib/embeddings.ts";
 import { hybridSearch, queryTerms, type RetrievedChunk } from "../src/lib/retrieval.ts";
+import type { Db } from "../src/lib/sql/types.ts";
 import { addSource, createIndexDb, doc, fakeEmbed, fakeEmbedder, ingest } from "./helpers/index-db.ts";
 
 type EvalSet = { documents: Array<{ source: string; locator: string; title: string; content: string }>; questions: Array<{ question: string; expected: string }>; semanticQuestions: Array<{ question: string; expected: string }>; unanswerable: string[] };
@@ -11,36 +12,37 @@ const evalSet = JSON.parse(readFileSync(new URL("./fixtures/eval-set.json", impo
 const MODEL = "fake-embed";
 
 async function evalDb() {
-  const db = createIndexDb();
+  const db = await createIndexDb();
   for (const source of new Set(evalSet.documents.map((item) => item.source))) {
-    addSource(db, source);
-    ingest(db, source, evalSet.documents.filter((item) => item.source === source).map((item) => doc(item.locator, item.content, item.title)));
+    await addSource(db, source);
+    await ingest(db, source, evalSet.documents.filter((item) => item.source === source).map((item) => doc(item.locator, item.content, item.title)));
   }
   await embedPendingChunks(db, "ws", MODEL, fakeEmbedder);
   return db;
 }
 
-function search(db: ReturnType<typeof createIndexDb>, question: string, semantic: boolean, extra: Partial<Parameters<typeof hybridSearch>[1]> = {}) {
+function search(db: Db, question: string, semantic: boolean, extra: Partial<Parameters<typeof hybridSearch>[1]> = {}) {
   return hybridSearch(db, { workspaceId: "ws", question, limit: 3, perRecord: 1, ...(semantic ? { queryVector: fakeEmbed(question), embeddingModel: MODEL } : {}), ...extra });
 }
 
-function recallAt3(db: ReturnType<typeof createIndexDb>, questions: EvalSet["questions"], semantic: boolean) {
-  const misses = questions.filter((item) => !search(db, item.question, semantic).some((chunk) => chunk.location === item.expected));
+async function recallAt3(db: Db, questions: EvalSet["questions"], semantic: boolean) {
+  const misses: EvalSet["questions"] = [];
+  for (const item of questions) if (!(await search(db, item.question, semantic)).some((chunk) => chunk.location === item.expected)) misses.push(item);
   return { recall: 1 - misses.length / questions.length, misses: misses.map((item) => item.question) };
 }
 
 test("eval: keyword retrieval recall@3 on the fixture set", async () => {
-  const result = recallAt3(await evalDb(), evalSet.questions, false);
+  const result = await recallAt3(await evalDb(), evalSet.questions, false);
   assert.ok(result.recall >= 0.9, `recall@3 ${result.recall.toFixed(2)} misses: ${result.misses.join(" | ")}`);
 });
 
 test("eval: hybrid retrieval keeps keyword recall and adds semantic matches", async () => {
   const db = await evalDb();
-  const lexical = recallAt3(db, evalSet.questions, true);
+  const lexical = await recallAt3(db, evalSet.questions, true);
   assert.ok(lexical.recall >= 0.9, `recall@3 ${lexical.recall.toFixed(2)} misses: ${lexical.misses.join(" | ")}`);
-  const semantic = recallAt3(db, evalSet.semanticQuestions, true);
+  const semantic = await recallAt3(db, evalSet.semanticQuestions, true);
   assert.equal(semantic.recall, 1, `semantic misses: ${semantic.misses.join(" | ")}`);
-  const keywordOnly = recallAt3(db, evalSet.semanticQuestions, false);
+  const keywordOnly = await recallAt3(db, evalSet.semanticQuestions, false);
   assert.ok(keywordOnly.recall < semantic.recall, "the semantic set should need vectors");
 });
 
@@ -48,7 +50,7 @@ test("eval: unanswerable questions are declined in both modes", async () => {
   const db = await evalDb();
   for (const question of evalSet.unanswerable) {
     for (const semantic of [false, true]) {
-      const chunks = search(db, question, semantic);
+      const chunks = await search(db, question, semantic);
       assert.equal(assessEvidence(question, chunks).sufficient, false, `${question} (semantic=${semantic}) should decline; got ${chunks.map((chunk) => chunk.location).join(", ")}`);
     }
   }
@@ -56,17 +58,17 @@ test("eval: unanswerable questions are declined in both modes", async () => {
 
 test("retrieval honours source filters, per-record caps and removed records", async () => {
   const db = await evalDb();
-  const filtered = search(db, "approval days", false, { filters: { sourceIds: ["finance-policy"] }, limit: 10 });
+  const filtered = await search(db, "approval days", false, { filters: { sourceIds: ["finance-policy"] }, limit: 10 });
   assert.ok(filtered.length > 0 && filtered.every((chunk) => chunk.sourceId === "finance-policy"));
 
-  addSource(db, "long");
-  ingest(db, "long", [doc("manual.txt", Array.from({ length: 40 }, (_, index) => `Section ${index}: the escalation matrix lists contacts.`).join("\n\n"))]);
-  assert.ok((db.prepare("select count(*) as n from record_chunks where source_id = 'long'").get() as { n: number }).n > 1);
-  assert.equal(search(db, "escalation matrix", false, { limit: 10, perRecord: 1 }).filter((chunk) => chunk.sourceId === "long").length, 1);
-  assert.equal(search(db, "escalation matrix", false, { limit: 10, perRecord: 2 }).filter((chunk) => chunk.sourceId === "long").length, 2);
+  await addSource(db, "long");
+  await ingest(db, "long", [doc("manual.txt", Array.from({ length: 40 }, (_, index) => `Section ${index}: the escalation matrix lists contacts.`).join("\n\n"))]);
+  assert.ok((await db.get<{ n: number }>("select count(*) as n from record_chunks where source_id = 'long'"))!.n > 1);
+  assert.equal((await search(db, "escalation matrix", false, { limit: 10, perRecord: 1 })).filter((chunk) => chunk.sourceId === "long").length, 1);
+  assert.equal((await search(db, "escalation matrix", false, { limit: 10, perRecord: 2 })).filter((chunk) => chunk.sourceId === "long").length, 2);
 
-  ingest(db, "long", []);
-  assert.equal(search(db, "escalation matrix", true).length, 0, "soft-deleted records are not retrievable");
+  await ingest(db, "long", []);
+  assert.equal((await search(db, "escalation matrix", true)).length, 0, "soft-deleted records are not retrievable");
 });
 
 test("queryTerms drops stopwords and keeps unicode words", () => {

@@ -17,15 +17,15 @@ export async function GET(request: Request) {
     const from = parseDay(params.get("from"));
     const to = parseDay(params.get("to"), 1);
     if (from === null || to === null) return NextResponse.json({ error: "Dates must use YYYY-MM-DD." }, { status: 400 });
-    const rows = listAuditForExport(getDb(), session.workspaceId, from, to);
-    recordAudit(session.workspaceId, session.userId, "Audit log exported", "audit", null, { format, from: params.get("from"), to: params.get("to"), rows: rows.length }, request);
+    const rows = await listAuditForExport(await getDb(), session.workspaceId, from, to);
+    await recordAudit(session.workspaceId, session.userId, "Audit log exported", "audit", null, { format, from: params.get("from"), to: params.get("to"), rows: rows.length }, request);
     const stamp = new Date().toISOString().slice(0, 10);
     if (format === "json") return new NextResponse(JSON.stringify(rows.map((row) => ({ ...row, details: safeJson(row.details) })), null, 2), { headers: { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": `attachment; filename="vynmesh-audit-${stamp}.json"`, "Cache-Control": "no-store" } });
     return new NextResponse(auditToCsv(rows), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="vynmesh-audit-${stamp}.csv"`, "Cache-Control": "no-store" } });
   }
   const requested = Number.parseInt(params.get("limit") ?? "200", 10);
   const limit = Number.isFinite(requested) ? Math.min(500, Math.max(1, requested)) : 200;
-  return NextResponse.json(listAuditEvents(session.workspaceId, limit));
+  return NextResponse.json(await listAuditEvents(session.workspaceId, limit));
 }
 
 /** Returns undefined when absent, null when malformed, else a UTC SQLite timestamp (optionally shifted by whole days). */

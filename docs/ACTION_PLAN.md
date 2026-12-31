@@ -115,6 +115,13 @@ Scope of this implementation round: Phase A hardening and Phase B RAG **on the e
 | **Waiting on you** | Push from the server so the workflows run; create the Snowflake trial and Microsoft 365 test tenant and add the secrets listed in TESTING.md |
 | **Next (decide after CI is green)** | A-12/B-4: PostgreSQL + pgvector as the app's own database |
 
+### Round 6: PostgreSQL as the app database (2027-01-01)
+
+| Status | Items |
+|---|---|
+| **Done** | **A-12:** the data layer is async and runs on SQLite or PostgreSQL (`src/lib/sql/`), chosen by `VYNMESH_DATABASE_URL`. One schema and one set of versioned migrations serve both. CI runs the full test suite on PostgreSQL and boots the amd64 Docker image on it. **B-4:** with pgvector, vectors are stored natively and searched in the database (migration 5); otherwise in-app cosine. `scripts/migrate-sqlite-to-postgres.mjs` copies an existing install and verifies row counts (see [OPERATIONS.md](OPERATIONS.md)) |
+| **Your decision** | Production stays on SQLite until you choose to switch |
+
 ---
 
 ## Phase 0 — Set up, validate, and decide (2 weeks, in parallel with Phase A)

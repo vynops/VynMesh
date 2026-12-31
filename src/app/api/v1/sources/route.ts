@@ -7,5 +7,5 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   const { caller, error } = await authenticateApi(request);
   if (error) return error;
-  return NextResponse.json({ sources: listSourcesForApi(caller) }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ sources: await listSourcesForApi(caller) }, { headers: { "Cache-Control": "no-store" } });
 }

@@ -33,6 +33,7 @@ non-root `node` user (uid 1000), and stores all state in the `/app/data` volume
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI` | no | SSO. |
 | `OIDC_ALLOWED_DOMAINS` | with SSO | Allowed email domains; SSO is refused when unset (or set `OIDC_ALLOW_ANY_DOMAIN=true`). |
 | `VYNMESH_LAKE_DRIVER=s3`, `VYNMESH_LAKE_S3_*` | no | Store the lake in S3/MinIO instead of the data volume. On MinIO without KMS set `VYNMESH_LAKE_S3_SSE=none` (the default requests AES256 server-side encryption). |
+| `VYNMESH_DATABASE_URL` | no | PostgreSQL (pgvector recommended) instead of SQLite on the data volume; needed before running more than one replica. See [OPERATIONS.md](OPERATIONS.md#moving-an-existing-sqlite-install-to-postgresql). |
 | `VYNMESH_OCR` | no | `1` enables image OCR; set `VYNMESH_OCR_LANG_PATH` for air-gapped clusters. |
 | `VYNMESH_SQL_TIMEOUT_MS`, `VYNMESH_LAKE_DRIVER`, `VYNMESH_LAKE_ROOT` | no | Tuning / lake storage. |
 

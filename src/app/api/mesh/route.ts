@@ -32,14 +32,14 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  if (!checkRateLimit(`mesh:${clientKey(request)}`, 60, 60_000)) return NextResponse.json({ error: "Too many requests. Please wait a moment." }, { status: 429 });
+  if (!await checkRateLimit(`mesh:${clientKey(request)}`, 60, 60_000)) return NextResponse.json({ error: "Too many requests. Please wait a moment." }, { status: 429 });
   let session: Session;
   try { session = (await getSession()).session; } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Authentication required." }, { status: 401 }); }
   const body = await request.json() as { action?: string; name?: string; kind?: ConnectorKind; question?: string; sourceId?: string; locator?: string; config?: Record<string, string> | string; syncIntervalMinutes?: number; sourceIds?: string[]; sinceDays?: number; domains?: string[] | string; owner?: string; collectionId?: string; accessRole?: string; maskedColumns?: string[] | string; unmaskRole?: string; description?: string; recordId?: string; reason?: string };
   const governance = { accessRole: body.accessRole === undefined ? undefined : normalizeAccessRole(body.accessRole), maskedColumns: body.maskedColumns === undefined ? undefined : parseMaskedColumns(body.maskedColumns), unmaskRole: body.unmaskRole === undefined ? undefined : normalizeUnmaskRole(body.unmaskRole) };
   if (governance.accessRole && !canAccessSource(session.role, governance.accessRole)) return NextResponse.json({ error: "You cannot restrict a source above your own role." }, { status: 403 });
   if (typeof body.sourceId === "string" && body.sourceId.trim()) {
-    const target = getDb().prepare("select access_role from sources where id = ? and workspace_id = ?").get(body.sourceId.trim(), session.workspaceId) as { access_role: string } | undefined;
+    const target = await (await getDb()).get<{ access_role: string }>("select access_role from sources where id = ? and workspace_id = ?", [body.sourceId.trim(), session.workspaceId]);
     if (target && !canAccessSource(session.role, target.access_role)) return NextResponse.json({ error: "Source not found." }, { status: 404 });
   }
 
@@ -60,10 +60,10 @@ export async function POST(request: Request) {
     if (!canManageSources(session.role)) return NextResponse.json({ error: "Ingestion requires an administrator role." }, { status: 403 });
     if (!body.sourceId?.trim()) return NextResponse.json({ error: "sourceId is required." }, { status: 400 });
     const sourceId = body.sourceId.trim();
-    const exists = getDb().prepare("select 1 from sources where id = ? and workspace_id = ? and deleted_at is null").get(sourceId, session.workspaceId);
+    const exists = await (await getDb()).get("select 1 from sources where id = ? and workspace_id = ? and deleted_at is null", [sourceId, session.workspaceId]);
     if (!exists) return NextResponse.json({ error: "Source not found in this workspace." }, { status: 404 });
     if (workerStatus().started) {
-      enqueueJob(getDb(), { workspaceId: session.workspaceId, sourceId, kind: "sync", requestedBy: session.userId });
+      await enqueueJob(await getDb(), { workspaceId: session.workspaceId, sourceId, kind: "sync", requestedBy: session.userId });
       kickWorker();
     } else {
       try { await ingestSource(session.workspaceId, session.userId, sourceId); }
@@ -75,7 +75,7 @@ export async function POST(request: Request) {
   if (body.action === "set-schedule") {
     if (!canManageSources(session.role)) return NextResponse.json({ error: "Scheduling requires an administrator role." }, { status: 403 });
     if (!body.sourceId?.trim()) return NextResponse.json({ error: "sourceId is required." }, { status: 400 });
-    try { setSourceSchedule(session.workspaceId, session.userId, body.sourceId.trim(), Number(body.syncIntervalMinutes ?? 0)); }
+    try { await setSourceSchedule(session.workspaceId, session.userId, body.sourceId.trim(), Number(body.syncIntervalMinutes ?? 0)); }
     catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Could not update schedule." }, { status: 400 }); }
     return NextResponse.json(await getMeshState(session.workspaceId, session.role, session.email));
   }
@@ -87,7 +87,7 @@ export async function POST(request: Request) {
       const result = await testSourceConnection(session.workspaceId, body.sourceId.trim());
       return NextResponse.json({ ok: true, ...result });
     } catch (error) {
-      getDb().prepare("update sources set status = 'attention' where id = ? and workspace_id = ?").run(body.sourceId.trim(), session.workspaceId);
+      await (await getDb()).run("update sources set status = 'attention' where id = ? and workspace_id = ?", [body.sourceId.trim(), session.workspaceId]);
       return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "Connection test failed." }, { status: 400 });
     }
   }
@@ -109,14 +109,14 @@ export async function POST(request: Request) {
     if (!body.sourceId?.trim() || !body.name?.trim() || !body.kind) return NextResponse.json({ error: "Source id, name, and kind are required." }, { status: 400 });
     if (!getConnector(body.kind)) return NextResponse.json({ error: "Unsupported source type." }, { status: 400 });
     const config = typeof body.config === "string" ? parseConfig(body.config) : body.config;
-    updateSource(session.workspaceId, session.userId, body.sourceId.trim(), { name: body.name.trim(), kind: body.kind, locator: body.locator, secretConfig: config, syncIntervalMinutes: body.syncIntervalMinutes, ...governance });
+    await updateSource(session.workspaceId, session.userId, body.sourceId.trim(), { name: body.name.trim(), kind: body.kind, locator: body.locator, secretConfig: config, syncIntervalMinutes: body.syncIntervalMinutes, ...governance });
     return NextResponse.json(await getMeshState(session.workspaceId, session.role, session.email));
   }
 
   if (body.action === "delete-source") {
     if (!canManageSources(session.role)) return NextResponse.json({ error: "Source deletion requires an administrator role." }, { status: 403 });
     if (!body.sourceId?.trim()) return NextResponse.json({ error: "sourceId is required." }, { status: 400 });
-    deleteSource(session.workspaceId, session.userId, body.sourceId.trim());
+    await deleteSource(session.workspaceId, session.userId, body.sourceId.trim());
     return NextResponse.json(await getMeshState(session.workspaceId, session.role, session.email));
   }
 
@@ -129,7 +129,7 @@ export async function POST(request: Request) {
 
   if (body.action === "unmask-record") {
     if (typeof body.recordId !== "string" || !body.recordId.trim()) return NextResponse.json({ error: "recordId is required." }, { status: 400 });
-    try { return NextResponse.json(revealMaskedRecord(getDb(), { workspaceId: session.workspaceId, userId: session.userId, role: session.role, email: session.email, recordId: body.recordId.trim(), reason: typeof body.reason === "string" ? body.reason : "" })); }
+    try { return NextResponse.json(await revealMaskedRecord(await getDb(), { workspaceId: session.workspaceId, userId: session.userId, role: session.role, email: session.email, recordId: body.recordId.trim(), reason: typeof body.reason === "string" ? body.reason : "" })); }
     catch (error) {
       if (error instanceof RevealError) return NextResponse.json({ error: error.message }, { status: error.status });
       return NextResponse.json({ error: "Could not reveal this record." }, { status: 500 });
@@ -176,12 +176,12 @@ async function bootstrapDemoData(workspaceId: string, userId: string) {
   if (bootstrapped) return;
   bootstrapped = true;
   ensureSampleSources();
-  const db = getDb();
-  const existing = db.prepare("select count(*) as count from sources where workspace_id = ? and deleted_at is null").get(workspaceId) as { count: number };
+  const db = await getDb();
+  const existing = (await db.get<{ count: number }>("select count(*) as count from sources where workspace_id = ? and deleted_at is null", [workspaceId]))!;
   if (existing.count > 0) return;
   await addSource(workspaceId, userId, { name: "orders-prod", kind: "sqlite", locator: "orders.db" });
   await addSource(workspaceId, userId, { name: "finance-risk-events", kind: "json", locator: "risk-events.json" });
   await addSource(workspaceId, userId, { name: "customer-docs", kind: "document", locator: "documents" });
-  const sourceIds = (db.prepare("select id from sources where workspace_id = ? and deleted_at is null").all(workspaceId) as Array<{ id: string }>).map((row) => row.id);
+  const sourceIds = (await db.all<{ id: string }>("select id from sources where workspace_id = ? and deleted_at is null", [workspaceId])).map((row) => row.id);
   for (const sourceId of sourceIds) await ingestSource(workspaceId, userId, sourceId);
 }

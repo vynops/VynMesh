@@ -25,7 +25,7 @@ node scripts/smoke-test.mjs --base http://127.0.0.1:3090 --commit <build commit>
 
 **`helm`**: `helm lint`; checks the chart pins one replica, uses `Recreate`, keeps the volume on uninstall, and refuses a missing image tag or secret; installs on a kind cluster; smoke test; `helm upgrade` replaces the pod and the smoke test still signs in; `helm uninstall` leaves the data volume.
 
-**`live-services`**: PostgreSQL full and incremental reads, read-only enforcement (a sequence cannot advance), text-to-SQL aggregates with masking that survives aliases and functions, write rejection, and pgvector similarity search. S3: prefix scoping, unsupported files skipped, object-tag permissions, and lake writes, counts, and deletes.
+**`live-services`**: PostgreSQL full and incremental reads, read-only enforcement (a sequence cannot advance), text-to-SQL aggregates with masking that survives aliases and functions, write rejection, and pgvector similarity search. The whole unit suite runs a second time with PostgreSQL as the app database (`VYNMESH_TEST_DATABASE_URL`; each test gets its own schema), and `app-database.live.test.ts` copies a SQLite install with the migration tool and searches the copy. The amd64 Docker job runs the image on PostgreSQL. S3: prefix scoping, unsupported files skipped, object-tag permissions, and lake writes, counts, and deletes.
 
 **`publish`** (optional): on a `v*` tag, after the checks pass, pushes a multi-arch image to `ghcr.io/<owner>/<repo>`. Enable it by setting the repository variable `PUBLISH_IMAGE` to `true`.
 

@@ -1,5 +1,5 @@
-import type Database from "better-sqlite3";
-import { decodeVector, dot } from "./embeddings.ts";
+import type { Db } from "./sql/types.ts";
+import { decodeVector, dot, hasVectorColumn, toPgVector } from "./embeddings.ts";
 import { recordAclClause } from "./governance.ts";
 
 export type RetrievalFilters = { sourceIds?: string[]; domains?: string[]; /** UTC "YYYY-MM-DD HH:MM:SS" lower bound on when the record last changed. */ updatedAfter?: string; /** Record-ACL principals the caller matches; undefined skips record ACLs. */ principals?: string[] };
@@ -17,11 +17,11 @@ export function queryTerms(question: string) {
 }
 
 /** Hybrid retrieval: BM25 over chunks + cosine over stored embeddings, fused with reciprocal rank fusion, then a lexical-coverage rerank. */
-export function hybridSearch(db: Database.Database, options: RetrievalOptions): RetrievedChunk[] {
+export async function hybridSearch(db: Db, options: RetrievalOptions): Promise<RetrievedChunk[]> {
   const terms = queryTerms(options.question);
   const limit = options.limit ?? 6;
   const perRecord = options.perRecord ?? 2;
-  const { clause, params } = filterClause(options);
+  const { clause, params } = filterClause(db, options);
   type Row = { id: string; record_id: string; source_id: string; source_name: string; title: string; domain: RetrievedChunk["domain"]; location: string; text: string; updated_at: string };
   const candidates = new Map<string, Row & { rrf: number; cosine?: number }>();
   const add = (row: Row, rank: number, cosine?: number) => {
@@ -33,15 +33,23 @@ export function hybridSearch(db: Database.Database, options: RetrievalOptions): 
   const columns = "c.id, c.record_id, c.source_id, r.source_name, r.title, r.domain, c.location, c.text, r.updated_at";
 
   if (terms.length > 0) {
-    const match = terms.map((term) => `"${term.replace(/"/g, "")}"`).join(" OR ");
-    const rows = db.prepare(`select ${columns} from chunk_fts f join record_chunks c on c.id = f.id join catalog_records r on r.id = c.record_id
-      where chunk_fts match ? and c.workspace_id = ? and r.removed_at is null ${clause} order by bm25(chunk_fts) limit ${CANDIDATES}`).all(match, options.workspaceId, ...params) as Row[];
+    const postgres = db.dialect === "postgres";
+    const match = postgres ? terms.join(" | ") : terms.map((term) => `"${term.replace(/"/g, "")}"`).join(" OR ");
+    const rows = await db.all<Row>(`select ${columns} from chunk_fts f join record_chunks c on c.id = f.id join catalog_records r on r.id = c.record_id
+      where ${postgres ? "f.tsv @@ to_tsquery('english', ?)" : "chunk_fts match ?"} and c.workspace_id = ? and r.removed_at is null ${clause}
+      order by ${postgres ? "ts_rank(f.tsv, to_tsquery('english', ?)) desc" : "bm25(chunk_fts)"} limit ${CANDIDATES}`, postgres ? [match, options.workspaceId, ...params, match] : [match, options.workspaceId, ...params]);
     rows.forEach((row, rank) => add(row, rank));
   }
 
-  if (options.queryVector && options.embeddingModel) {
-    const rows = db.prepare(`select ${columns}, c.embedding from record_chunks c join catalog_records r on r.id = c.record_id
-      where c.workspace_id = ? and r.removed_at is null and c.embedding is not null and c.embedding_model = ? ${clause}`).all(options.workspaceId, options.embeddingModel, ...params) as Array<Row & { embedding: Buffer }>;
+  if (options.queryVector && options.embeddingModel && await hasVectorColumn(db)) {
+    const vector = toPgVector(options.queryVector);
+    const rows = await db.all<Row & { cosine: number }>(`select ${columns}, 1 - (c.embedding_vec <=> ?::vector) as cosine from record_chunks c join catalog_records r on r.id = c.record_id
+      where c.workspace_id = ? and r.removed_at is null and c.embedding_vec is not null and c.embedding_model = ? ${clause}
+      order by c.embedding_vec <=> ?::vector limit ${CANDIDATES}`, [vector, options.workspaceId, options.embeddingModel, ...params, vector]);
+    rows.forEach(({ cosine, ...row }, rank) => add(row, rank, cosine));
+  } else if (options.queryVector && options.embeddingModel) {
+    const rows = await db.all<Row & { embedding: Buffer }>(`select ${columns}, c.embedding from record_chunks c join catalog_records r on r.id = c.record_id
+      where c.workspace_id = ? and r.removed_at is null and c.embedding is not null and c.embedding_model = ? ${clause}`, [options.workspaceId, options.embeddingModel, ...params]);
     rows.map(({ embedding, ...row }) => ({ row, cosine: dot(options.queryVector!, decodeVector(embedding)) }))
       .sort((a, b) => b.cosine - a.cosine).slice(0, CANDIDATES)
       .forEach(({ row, cosine }, rank) => add(row, rank, cosine));
@@ -75,13 +83,13 @@ export function termCoverage(terms: string[], text: string) {
   return terms.filter((term) => haystack.includes(term.length > 5 ? term.slice(0, 5) : term)).length / terms.length;
 }
 
-function filterClause(options: RetrievalOptions) {
+function filterClause(db: Db, options: RetrievalOptions) {
   const parts: string[] = [];
   const params: string[] = [];
   if (options.filters?.sourceIds?.length) { parts.push(`c.source_id in (${options.filters.sourceIds.map(() => "?").join(",")})`); params.push(...options.filters.sourceIds); }
   if (options.filters?.domains?.length) { parts.push(`r.domain in (${options.filters.domains.map(() => "?").join(",")})`); params.push(...options.filters.domains); }
   if (options.filters?.updatedAfter) { parts.push("r.updated_at >= ?"); params.push(options.filters.updatedAfter); }
-  const acl = recordAclClause(options.filters?.principals);
+  const acl = recordAclClause(db, options.filters?.principals);
   if (acl.clause) { parts.push(acl.clause.replace(/^and /, "")); params.push(...acl.params); }
   return { clause: parts.length ? `and ${parts.join(" and ")}` : "", params };
 }

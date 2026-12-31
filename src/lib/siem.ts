@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import dgram from "node:dgram";
 import net from "node:net";
 import { hostname } from "node:os";
-import type Database from "better-sqlite3";
+import type { Db } from "./sql/types.ts";
 import { decryptConfig, encryptConfig } from "./secrets.ts";
 
 export type AuditEvent = { id: number; workspaceId: string; userId: string | null; action: string; resourceType: string; resourceId: string | null; details: unknown; createdAt: string };
@@ -34,24 +34,24 @@ export function toSyslogLine(event: AuditEvent, host = hostname()) {
   return `<110>1 ${new Date(`${event.createdAt.replace(" ", "T")}Z`).toISOString()} ${host.replace(/\s/g, "-") || "-"} vynmesh - audit - ${JSON.stringify(event)}`;
 }
 
-export function siemStatus(db: Database.Database, workspaceId: string): SiemStatus {
-  const row = db.prepare("select siem_webhook_url, siem_webhook_secret, siem_syslog, siem_cursor, siem_last_error, siem_last_sent_at from workspace_settings where workspace_id = ?").get(workspaceId) as { siem_webhook_url: string; siem_webhook_secret: string | null; siem_syslog: string; siem_cursor: number; siem_last_error: string | null; siem_last_sent_at: string | null } | undefined;
+export async function siemStatus(db: Db, workspaceId: string): Promise<SiemStatus> {
+  const row = await db.get<{ siem_webhook_url: string; siem_webhook_secret: string | null; siem_syslog: string; siem_cursor: number; siem_last_error: string | null; siem_last_sent_at: string | null }>("select siem_webhook_url, siem_webhook_secret, siem_syslog, siem_cursor, siem_last_error, siem_last_sent_at from workspace_settings where workspace_id = ?", [workspaceId]);
   const cursor = row?.siem_cursor ?? 0;
-  const pending = (db.prepare("select count(*) as count from audit_events where workspace_id = ? and id > ?").get(workspaceId, cursor) as { count: number }).count;
+  const pending = (await db.get<{ count: number }>("select count(*) as count from audit_events where workspace_id = ? and id > ?", [workspaceId, cursor]))!.count;
   return { webhookUrl: row?.siem_webhook_url ?? "", hasSecret: Boolean(row?.siem_webhook_secret), syslog: row?.siem_syslog ?? "", cursor, pending: row?.siem_webhook_url || row?.siem_syslog ? pending : 0, lastError: row?.siem_last_error ?? null, lastSentAt: row?.siem_last_sent_at ?? null };
 }
 
 /** Sends new audit events to each configured destination; the cursor only advances after every destination accepted the batch. */
-export async function forwardAuditEvents(db: Database.Database, deps: Deps = {}) {
+export async function forwardAuditEvents(db: Db, deps: Deps = {}) {
   const doFetch = deps.fetch ?? fetch;
   const sendSyslog = deps.sendSyslog ?? sendSyslogLines;
   const batchSize = deps.batchSize ?? 200;
-  const targets = db.prepare("select workspace_id, siem_webhook_url, siem_webhook_secret, siem_syslog, siem_cursor from workspace_settings where siem_webhook_url != '' or siem_syslog != ''").all() as Array<{ workspace_id: string; siem_webhook_url: string; siem_webhook_secret: string | null; siem_syslog: string; siem_cursor: number }>;
+  const targets = await db.all<{ workspace_id: string; siem_webhook_url: string; siem_webhook_secret: string | null; siem_syslog: string; siem_cursor: number }>("select workspace_id, siem_webhook_url, siem_webhook_secret, siem_syslog, siem_cursor from workspace_settings where siem_webhook_url != '' or siem_syslog != ''");
   let sent = 0;
   for (const target of targets) {
     let cursor = target.siem_cursor;
     for (let batch = 0; batch < (deps.maxBatches ?? 5); batch += 1) {
-      const rows = db.prepare("select id, workspace_id, user_id, action, resource_type, resource_id, details, created_at from audit_events where workspace_id = ? and id > ? order by id limit ?").all(target.workspace_id, cursor, batchSize) as Array<{ id: number; workspace_id: string; user_id: string | null; action: string; resource_type: string; resource_id: string | null; details: string; created_at: string }>;
+      const rows = await db.all<{ id: number; workspace_id: string; user_id: string | null; action: string; resource_type: string; resource_id: string | null; details: string; created_at: string }>("select id, workspace_id, user_id, action, resource_type, resource_id, details, created_at from audit_events where workspace_id = ? and id > ? order by id limit ?", [target.workspace_id, cursor, batchSize]);
       if (rows.length === 0) break;
       const events: AuditEvent[] = rows.map((row) => ({ id: row.id, workspaceId: row.workspace_id, userId: row.user_id, action: row.action, resourceType: row.resource_type, resourceId: row.resource_id, details: safeJson(row.details), createdAt: row.created_at }));
       try {
@@ -64,12 +64,12 @@ export async function forwardAuditEvents(db: Database.Database, deps: Deps = {})
         }
         if (target.siem_syslog) await sendSyslog(target.siem_syslog, events.map((event) => toSyslogLine(event)));
       } catch (error) {
-        db.prepare("update workspace_settings set siem_last_error = ? where workspace_id = ?").run((error instanceof Error ? error.message : String(error)).slice(0, 300), target.workspace_id);
+        await db.run("update workspace_settings set siem_last_error = ? where workspace_id = ?", [(error instanceof Error ? error.message : String(error)).slice(0, 300), target.workspace_id]);
         break;
       }
       cursor = rows[rows.length - 1].id;
       sent += rows.length;
-      db.prepare("update workspace_settings set siem_cursor = ?, siem_last_error = null, siem_last_sent_at = datetime('now') where workspace_id = ?").run(cursor, target.workspace_id);
+      await db.run("update workspace_settings set siem_cursor = ?, siem_last_error = null, siem_last_sent_at = datetime('now') where workspace_id = ?", [cursor, target.workspace_id]);
       if (rows.length < batchSize) break;
     }
   }

@@ -50,14 +50,14 @@ export async function POST(request: Request) {
 
     const uploadDir = path.join(sourcesRoot, "uploads");
     await mkdir(uploadDir, { recursive: true });
-    const db = getDb();
+    const db = await getDb();
     const results: Array<{ name: string; status: "connected" | "failed"; records?: number; error?: string }> = [];
     for (const item of accepted) {
       const safeName = `${crypto.randomUUID()}-${path.basename(item.name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
       await writeFile(path.join(uploadDir, safeName), item.bytes);
-      const existing = db.prepare("select id from sources where workspace_id = ? and name = ? and deleted_at is null").get(session.workspaceId, item.name) as { id: string } | undefined;
+      const existing = await db.get<{ id: string }>("select id from sources where workspace_id = ? and name = ? and deleted_at is null", [session.workspaceId, item.name]);
       const sourceId = existing?.id ?? await addSource(session.workspaceId, session.userId, { name: item.name, kind: "file", locator: path.join("uploads", safeName) });
-      if (existing) db.prepare("update sources set kind = 'file', locator = ?, status = 'registered' where id = ? and workspace_id = ?").run(path.join("uploads", safeName), sourceId, session.workspaceId);
+      if (existing) await db.run("update sources set kind = 'file', locator = ?, status = 'registered' where id = ? and workspace_id = ?", [path.join("uploads", safeName), sourceId, session.workspaceId]);
       try { const ingested = await ingestSource(session.workspaceId, session.userId, sourceId); results.push({ name: item.name, status: "connected", records: ingested.recordsWritten }); }
       catch (error) { results.push({ name: item.name, status: "failed", error: error instanceof Error ? error.message : "Ingestion failed." }); }
     }

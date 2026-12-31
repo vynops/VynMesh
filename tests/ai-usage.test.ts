@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import Database from "better-sqlite3";
+import { execDdl } from "../src/lib/sql/dialect.ts";
+import { createTestDb } from "./helpers/test-db.ts";
 import { AI_USAGE_SCHEMA, getAiUsageSummary, readProviderUsage, requestAiWithUsage } from "../src/lib/ai-usage.ts";
 
-function createDatabase() {
-  const database = new Database(":memory:");
-  database.exec("pragma foreign_keys = on; create table workspaces (id text primary key); insert into workspaces values ('a'), ('b');");
-  database.exec(AI_USAGE_SCHEMA);
+async function createDatabase() {
+  const database = await createTestDb();
+  await database.exec("create table workspaces (id text primary key); insert into workspaces values ('a'), ('b');");
+  await execDdl(database, AI_USAGE_SCHEMA);
   return database;
 }
 
@@ -24,10 +25,10 @@ test("provider token counts handle caching, partial reports and invalid values",
 });
 
 test("provider attempts persist reported usage and retain unknowns on errors", async (context) => {
-  const database = createDatabase();
-  context.mock.method(globalThis, "fetch", async (input) => {
+  const database = await createDatabase();
+  context.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
     const url = new URL(String(input));
-    assert.ok((database.prepare("select count(*) as count from ai_usage_events").get() as { count: number }).count > 0);
+    assert.ok((await database.get<{ count: number }>("select count(*) as count from ai_usage_events"))!.count > 0);
     if (url.pathname === "/network-error") throw new Error("fixture network error");
     if (url.pathname === "/http-error") return new Response(null, { status: 429 });
     if (url.pathname === "/invalid-json") return new Response("{");
@@ -51,26 +52,26 @@ test("provider attempts persist reported usage and retain unknowns on errors", a
     assert.equal((await call("http-error")).response.status, 429);
     await assert.rejects(call("network-error"), /fixture network error/);
     await assert.rejects(call("invalid-json"), SyntaxError);
-    assert.deepEqual(getAiUsageSummary(database, "a").allTime, {
+    assert.deepEqual((await getAiUsageSummary(database, "a")).allTime, {
       requests: 7, promptTokens: 28, promptReported: 2, completionTokens: 12, completionReported: 2, totalTokens: 49, totalReported: 3,
     });
-    const saved = JSON.stringify(database.prepare("select * from ai_usage_events").all());
+    const saved = JSON.stringify(await database.all("select * from ai_usage_events"));
     assert.doesNotMatch(saved, /fixture-secret|fixture-prompt|fixture\.invalid/);
-  } finally { database.close(); }
+  } finally { await database.close(); }
 });
 
-test("summaries use UTC day boundaries and isolate workspaces", () => {
-  const database = createDatabase();
-  const insert = database.prepare(`insert into ai_usage_events
-    (workspace_id, provider, model, prompt_tokens, completion_tokens, total_tokens, created_at) values (?, ?, ?, ?, ?, ?, ?)`);
+test("summaries use UTC day boundaries and isolate workspaces", async () => {
+  const database = await createDatabase();
+  const insert = `insert into ai_usage_events
+    (workspace_id, provider, model, prompt_tokens, completion_tokens, total_tokens, created_at) values (?, ?, ?, ?, ?, ?, ?)`;
   try {
-    insert.run("a", "openai", "model-a", 10, 5, 15, "2026-03-08T00:00:00.000Z");
-    insert.run("a", "openai", "model-a", null, null, null, "2026-03-08T12:00:00.000Z");
-    insert.run("a", "anthropic", "model-b", 20, 3, 23, "2026-03-02T00:00:00.000Z");
-    insert.run("a", "groq", "old-model", 30, 4, 34, "2026-03-01T23:59:59.999Z");
-    insert.run("a", "custom", "future-model", 40, 5, 45, "2026-03-09T00:00:00.000Z");
-    insert.run("b", "openai", "private-model", 999, 1, 1000, "2026-03-08T00:00:00.000Z");
-    const usage = getAiUsageSummary(database, "a", new Date("2026-03-08T23:59:30.000Z"));
+    await database.run(insert, ["a", "openai", "model-a", 10, 5, 15, "2026-03-08T00:00:00.000Z"]);
+    await database.run(insert, ["a", "openai", "model-a", null, null, null, "2026-03-08T12:00:00.000Z"]);
+    await database.run(insert, ["a", "anthropic", "model-b", 20, 3, 23, "2026-03-02T00:00:00.000Z"]);
+    await database.run(insert, ["a", "groq", "old-model", 30, 4, 34, "2026-03-01T23:59:59.999Z"]);
+    await database.run(insert, ["a", "custom", "future-model", 40, 5, 45, "2026-03-09T00:00:00.000Z"]);
+    await database.run(insert, ["b", "openai", "private-model", 999, 1, 1000, "2026-03-08T00:00:00.000Z"]);
+    const usage = await getAiUsageSummary(database, "a", new Date("2026-03-08T23:59:30.000Z"));
     assert.deepEqual(usage.today, {
       requests: 2, promptTokens: 10, promptReported: 1, completionTokens: 5, completionReported: 1, totalTokens: 15, totalReported: 1,
     });
@@ -81,6 +82,6 @@ test("summaries use UTC day boundaries and isolate workspaces", () => {
       { date: "2026-03-08", provider: "openai", model: "model-a", requests: 2, totalTokens: 15, totalReported: 1 },
       { date: "2026-03-02", provider: "anthropic", model: "model-b", requests: 1, totalTokens: 23, totalReported: 1 },
     ]);
-    assert.equal(getAiUsageSummary(database, "b", new Date("2026-03-08T23:59:30.000Z")).today.totalTokens, 1000);
-  } finally { database.close(); }
+    assert.equal((await getAiUsageSummary(database, "b", new Date("2026-03-08T23:59:30.000Z"))).today.totalTokens, 1000);
+  } finally { await database.close(); }
 });

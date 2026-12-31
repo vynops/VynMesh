@@ -20,7 +20,7 @@ env:
 
 jobs:
   docker:
-    name: Docker image (${{ matrix.arch }}${{ matrix.lake == 's3' && ', S3 lake' || '' }})
+    name: Docker image (${{ matrix.arch }}${{ matrix.lake == 's3' && ', S3 lake, PostgreSQL' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -63,16 +63,20 @@ jobs:
         if: matrix.lake == 's3'
         run: |
           docker network create vm
+          docker run -d --name pg --network vm -e POSTGRES_PASSWORD=vmtest pgvector/pgvector:pg16
           docker run -d --name minio --network vm -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 "$MINIO_IMAGE"
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
           curl -sf http://127.0.0.1:9000/minio/health/live || { docker logs minio; exit 1; }
           AWS_ACCESS_KEY_ID=vmtest AWS_SECRET_ACCESS_KEY=vmtest-secret-123 aws --endpoint-url http://127.0.0.1:9000 --region us-east-1 s3 mb s3://vynmesh-lake
+          for i in $(seq 1 30); do docker exec pg pg_isready -U postgres -h 127.0.0.1 && break; sleep 2; done
+          docker exec pg pg_isready -U postgres -h 127.0.0.1 || { docker logs pg; exit 1; }
       - name: Start container
         run: |
           lake_args=()
           if [ "${{ matrix.lake }}" = "s3" ]; then
             lake_args=(--network vm -e VYNMESH_LAKE_DRIVER=s3 -e VYNMESH_LAKE_S3_BUCKET=vynmesh-lake -e VYNMESH_LAKE_S3_ENDPOINT=http://minio:9000
-              -e VYNMESH_LAKE_S3_REGION=us-east-1 -e VYNMESH_LAKE_S3_SSE=none -e AWS_ACCESS_KEY_ID=vmtest -e AWS_SECRET_ACCESS_KEY=vmtest-secret-123)
+              -e VYNMESH_LAKE_S3_REGION=us-east-1 -e VYNMESH_LAKE_S3_SSE=none -e AWS_ACCESS_KEY_ID=vmtest -e AWS_SECRET_ACCESS_KEY=vmtest-secret-123
+              -e VYNMESH_DATABASE_URL=postgres://postgres:vmtest@pg:5432/postgres)
           fi
           docker run -d --name vynmesh --platform linux/${{ matrix.arch }} -p 3090:3090 -v vynmesh-data:/app/data \
             -e CONNECTOR_CONFIG_KEY -e VYNMESH_SESSION_SECRET "${lake_args[@]}" "$IMAGE"
@@ -86,6 +90,9 @@ jobs:
             [ "$status" = "healthy" ] && exit 0; sleep 10
           done
           exit 1
+      - name: App data is in PostgreSQL
+        if: matrix.lake == 's3'
+        run: test "$(docker exec pg psql -U postgres -tAc "select count(*) from users")" -ge 1
       - name: Lake objects were written to S3
         if: matrix.lake == 's3'
         run: AWS_ACCESS_KEY_ID=vmtest AWS_SECRET_ACCESS_KEY=vmtest-secret-123 aws --endpoint-url http://127.0.0.1:9000 --region us-east-1 s3 ls s3://vynmesh-lake/ --recursive | grep -E ' (raw|curated)/'
@@ -167,7 +174,7 @@ jobs:
   live-services:
     name: Live PostgreSQL + S3 (MinIO)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -183,8 +190,12 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
           curl -sf http://127.0.0.1:9000/minio/health/live || { docker logs minio; exit 1; }
       - run: npm ci
-      - name: Live connector tests
-        run: node --test tests/live/postgres.live.test.ts tests/live/s3.live.test.ts
+      - name: Full test suite with PostgreSQL as the app database
+        run: npm test
+        env:
+          VYNMESH_TEST_DATABASE_URL: postgres://postgres:vmtest@127.0.0.1:5432/postgres
+      - name: Live connector and app-database tests
+        run: node --test tests/live/postgres.live.test.ts tests/live/s3.live.test.ts tests/live/app-database.live.test.ts
         env:
           VYNMESH_LIVE_REQUIRE: postgres,s3
           VYNMESH_LIVE_PG_URL: postgres://postgres:vmtest@127.0.0.1:5432/postgres

@@ -10,6 +10,8 @@ import { auditToCsv, canAccessSource, maskRecordColumns, parseMaskedColumns, res
 import { detectConflicts } from "../src/lib/answering.ts";
 import type { RetrievedChunk } from "../src/lib/retrieval.ts";
 import { MIGRATIONS, runMigrations } from "../src/lib/schema.ts";
+import { columnNames, tableExists } from "../src/lib/sql/dialect.ts";
+import { createTestDb } from "./helpers/test-db.ts";
 
 test("Snowflake text-to-SQL sets a timeout, wraps the admin query, masks results, and closes", async () => {
   const executed: string[] = [];
@@ -144,14 +146,14 @@ test("lake storage rejects keys that escape the lake root", async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("versioned migrations apply once, in order, and roll back on failure", () => {
-  const db = new Database(":memory:");
-  db.exec("create table sources (id text); create table catalog_records (id text); create table workspace_settings (workspace_id text); create table investigations (id text); create table audit_events (workspace_id text, created_at text)");
-  assert.deepEqual(runMigrations(db), MIGRATIONS.map((migration) => migration.version));
-  assert.deepEqual(runMigrations(db), []);
-  const columns = (db.prepare("pragma table_info(sources)").all() as Array<{ name: string }>).map((column) => column.name);
+test("versioned migrations apply once, in order, and roll back on failure", async () => {
+  const db = await createTestDb();
+  await db.exec("create table sources (id text); create table catalog_records (id text); create table workspace_settings (workspace_id text); create table investigations (id text); create table audit_events (workspace_id text, created_at text)");
+  assert.deepEqual(await runMigrations(db), MIGRATIONS.map((migration) => migration.version));
+  assert.deepEqual(await runMigrations(db), []);
+  const columns = await columnNames(db, "sources");
   assert.ok(columns.includes("access_role") && columns.includes("masked_columns"));
-  assert.throws(() => runMigrations(db, [...MIGRATIONS, { version: 99, name: "broken", up(database) { database.exec("create table half (x)"); database.exec("not sql"); } }]), /migration 99/);
-  assert.equal(db.prepare("select count(*) as n from sqlite_master where name = 'half'").get() && (db.prepare("select count(*) as n from sqlite_master where name = 'half'").get() as { n: number }).n, 0);
-  db.close();
+  await assert.rejects(async () => runMigrations(db, [...MIGRATIONS, { version: 99, name: "broken", async up(database) { await database.exec("create table half (x text)"); await database.exec("not sql"); } }]), /migration 99/);
+  assert.equal(await tableExists(db, "half"), false);
+  await db.close();
 });

@@ -1,3 +1,6 @@
+import { addColumn, execDdl } from "./sql/dialect.ts";
+import type { Db } from "./sql/types.ts";
+
 export const SCHEMA_SQL = `
 create table if not exists workspaces (
   id text primary key,
@@ -139,59 +142,52 @@ create index if not exists record_chunks_pending on record_chunks (workspace_id,
 create virtual table if not exists chunk_fts using fts5(id unindexed, record_id unindexed, text, tokenize = 'porter unicode61');
 `;
 
-type ColumnDb = { prepare(sql: string): { all(...args: unknown[]): unknown[]; run(...args: unknown[]): unknown }; exec(sql: string): unknown };
-export type Migration = { version: number; name: string; up(database: ColumnDb): void };
+export type Migration = { version: number; name: string; up(database: Db): Promise<void> };
 
-function addColumn(database: ColumnDb, table: string, column: string, definition: string) {
-  const columns = (database.prepare(`pragma table_info(${table})`).all() as Array<{ name: string }>).map((item) => item.name);
-  if (!columns.includes(column)) database.exec(`alter table ${table} add column ${column} ${definition}`);
-}
-
-/** Append-only. Each step must be idempotent so databases created before versioning upgrade cleanly. */
 export const MIGRATIONS: Migration[] = [
   {
-    version: 1, name: "platform-rag", up(database) {
-      database.exec(PLATFORM_SCHEMA_SQL);
-      addColumn(database, "catalog_records", "content_hash", "text");
-      addColumn(database, "catalog_records", "removed_at", "text");
-      addColumn(database, "sources", "sync_interval_minutes", "integer not null default 0");
-      addColumn(database, "sources", "sync_cursor", "text");
-      addColumn(database, "sources", "last_error", "text");
-      addColumn(database, "sources", "deleted_at", "text");
-      addColumn(database, "workspace_settings", "ai_embedding_model", "text not null default ''");
-      addColumn(database, "investigations", "details", "text not null default '{}'");
+    version: 1, name: "platform-rag", async up(database) {
+      await execDdl(database, PLATFORM_SCHEMA_SQL);
+      await addColumn(database, "catalog_records", "content_hash", "text");
+      await addColumn(database, "catalog_records", "removed_at", "text");
+      await addColumn(database, "sources", "sync_interval_minutes", "integer not null default 0");
+      await addColumn(database, "sources", "sync_cursor", "text");
+      await addColumn(database, "sources", "last_error", "text");
+      await addColumn(database, "sources", "deleted_at", "text");
+      await addColumn(database, "workspace_settings", "ai_embedding_model", "text not null default ''");
+      await addColumn(database, "investigations", "details", "text not null default '{}'");
     },
   },
   {
-    version: 2, name: "governance", up(database) {
-      addColumn(database, "sources", "access_role", "text not null default 'viewer'");
-      addColumn(database, "sources", "masked_columns", "text not null default '[]'");
-      database.exec("create index if not exists audit_events_workspace_time on audit_events (workspace_id, created_at)");
+    version: 2, name: "governance", async up(database) {
+      await addColumn(database, "sources", "access_role", "text not null default 'viewer'");
+      await addColumn(database, "sources", "masked_columns", "text not null default '[]'");
+      await execDdl(database, "create index if not exists audit_events_workspace_time on audit_events (workspace_id, created_at)");
     },
   },
   {
-    version: 3, name: "catalog-unmask-acl", up(database) {
-      addColumn(database, "sources", "description", "text not null default ''");
-      addColumn(database, "sources", "unmask_role", "text not null default 'none'");
-      addColumn(database, "catalog_records", "masked_original", "text");
-      addColumn(database, "catalog_records", "allowed_principals", "text");
+    version: 3, name: "catalog-unmask-acl", async up(database) {
+      await addColumn(database, "sources", "description", "text not null default ''");
+      await addColumn(database, "sources", "unmask_role", "text not null default 'none'");
+      await addColumn(database, "catalog_records", "masked_original", "text");
+      await addColumn(database, "catalog_records", "allowed_principals", "text");
     },
   },
   {
-    version: 4, name: "policies-api-collections", up(database) {
-      addColumn(database, "sources", "owner", "text not null default ''");
-      addColumn(database, "sources", "ai_policy", "text not null default 'allow'");
-      addColumn(database, "sources", "retention_days", "integer not null default 0");
-      addColumn(database, "sources", "legal_hold", "integer not null default 0");
-      addColumn(database, "workspace_settings", "answer_retention_days", "integer not null default 0");
-      addColumn(database, "workspace_settings", "legal_hold", "integer not null default 0");
-      addColumn(database, "workspace_settings", "siem_webhook_url", "text not null default ''");
-      addColumn(database, "workspace_settings", "siem_webhook_secret", "text");
-      addColumn(database, "workspace_settings", "siem_syslog", "text not null default ''");
-      addColumn(database, "workspace_settings", "siem_cursor", "integer not null default 0");
-      addColumn(database, "workspace_settings", "siem_last_error", "text");
-      addColumn(database, "workspace_settings", "siem_last_sent_at", "text");
-      database.exec(`
+    version: 4, name: "policies-api-collections", async up(database) {
+      await addColumn(database, "sources", "owner", "text not null default ''");
+      await addColumn(database, "sources", "ai_policy", "text not null default 'allow'");
+      await addColumn(database, "sources", "retention_days", "integer not null default 0");
+      await addColumn(database, "sources", "legal_hold", "integer not null default 0");
+      await addColumn(database, "workspace_settings", "answer_retention_days", "integer not null default 0");
+      await addColumn(database, "workspace_settings", "legal_hold", "integer not null default 0");
+      await addColumn(database, "workspace_settings", "siem_webhook_url", "text not null default ''");
+      await addColumn(database, "workspace_settings", "siem_webhook_secret", "text");
+      await addColumn(database, "workspace_settings", "siem_syslog", "text not null default ''");
+      await addColumn(database, "workspace_settings", "siem_cursor", "integer not null default 0");
+      await addColumn(database, "workspace_settings", "siem_last_error", "text");
+      await addColumn(database, "workspace_settings", "siem_last_sent_at", "text");
+      await execDdl(database, `
 create table if not exists ai_traces (
   id integer primary key autoincrement,
   workspace_id text not null,
@@ -239,33 +235,49 @@ create table if not exists api_tokens (
 );`);
     },
   },
+  {
+    // PostgreSQL only: when the pgvector extension can be installed, chunks also keep their vector in a native column
+    // so similarity search runs in the database. Without pgvector (and on SQLite) search keeps using in-app cosine.
+    version: 5, name: "pgvector", async up(database) {
+      if (database.dialect !== "postgres") return;
+      if (!(await database.get("select 1 as found from pg_available_extensions where name = 'vector'"))) return;
+      await database.exec("savepoint vector_extension");
+      try {
+        await database.exec("create extension if not exists vector schema public");
+        await database.exec("release savepoint vector_extension");
+      } catch {
+        await database.exec("rollback to savepoint vector_extension");
+        return;
+      }
+      await database.exec("alter table record_chunks add column if not exists embedding_vec vector");
+    },
+  },
 ];
 
-export function appliedMigrations(database: ColumnDb) {
-  database.exec("create table if not exists schema_migrations (version integer primary key, name text not null, applied_at text not null default (datetime('now')))");
-  return new Set((database.prepare("select version from schema_migrations").all() as Array<{ version: number }>).map((row) => row.version));
+export async function appliedMigrations(database: Db) {
+  await execDdl(database, "create table if not exists schema_migrations (version integer primary key, name text not null, applied_at text not null default (datetime('now')))");
+  return new Set((await database.all<{ version: number }>("select version from schema_migrations")).map((row) => row.version));
 }
 
 /** Applies pending migrations in order, each in its own transaction. */
-export function runMigrations(database: ColumnDb, migrations: Migration[] = MIGRATIONS) {
-  const applied = appliedMigrations(database);
+export async function runMigrations(database: Db, migrations: Migration[] = MIGRATIONS) {
+  const applied = await appliedMigrations(database);
   const ran: number[] = [];
   for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
     if (applied.has(migration.version)) continue;
-    database.exec("begin");
     try {
-      migration.up(database);
-      database.prepare("insert into schema_migrations (version, name) values (?, ?)").run(migration.version, migration.name);
-      database.exec("commit");
+      await database.transaction(async () => {
+        await migration.up(database);
+        await database.run("insert into schema_migrations (version, name) values (?, ?)", [migration.version, migration.name]);
+      });
       ran.push(migration.version);
     } catch (error) {
-      database.exec("rollback");
       throw new Error(`Database migration ${migration.version} (${migration.name}) failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   return ran;
 }
 
-export function migratePlatformSchema(database: ColumnDb) {
+export function migratePlatformSchema(database: Db) {
   return runMigrations(database);
 }

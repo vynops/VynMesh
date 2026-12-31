@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       const requestBody = anthropic
         ? { model: body.model, max_tokens: 16, messages: [{ role: "user", content: "Reply with OK." }] }
         : { model: body.model, temperature: 0, messages: [{ role: "user", content: "Reply with OK." }] };
-      const { response, usage } = await requestAiWithUsage(getDb(), {
+      const { response, usage } = await requestAiWithUsage(await getDb(), {
         workspaceId: session.workspaceId, provider: provider.id, model: body.model, endpoint,
         init: { method: "POST", signal: controller.signal, headers, body: JSON.stringify(requestBody) },
       });

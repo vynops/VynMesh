@@ -38,8 +38,8 @@ async function readSourceWithRetry(source: SourceRow): Promise<SourceRead> {
 }
 
 export async function ingestSource(workspaceId: string, userId: string, sourceId: string): Promise<IngestionResult> {
-  const db = getDb();
-  const source = db.prepare("select id, workspace_id, name, kind, locator, secret_config, sync_cursor, masked_columns from sources where id = ? and workspace_id = ? and deleted_at is null").get(sourceId, workspaceId) as SourceRow | undefined;
+  const db = await getDb();
+  const source = await db.get<SourceRow>("select id, workspace_id, name, kind, locator, secret_config, sync_cursor, masked_columns from sources where id = ? and workspace_id = ? and deleted_at is null", [sourceId, workspaceId]);
   if (!source) throw new Error("Source not found in this workspace.");
 
   let read: SourceRead;
@@ -47,9 +47,9 @@ export async function ingestSource(workspaceId: string, userId: string, sourceId
     read = await readSourceWithRetry(source);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Ingestion failed.";
-    db.prepare("update sources set status = 'attention', last_error = ? where id = ? and workspace_id = ?").run(message, sourceId, workspaceId);
-    db.prepare("insert into dead_letters (workspace_id, source_id, error, attempt) values (?, ?, ?, ?)").run(workspaceId, sourceId, message, MAX_ATTEMPTS);
-    db.prepare("insert into audit_events (workspace_id, user_id, action, resource_type, resource_id, details) values (?, ?, ?, ?, ?, ?)").run(workspaceId, userId, "Source ingestion failed", "source", sourceId, JSON.stringify({ error: message }));
+    await db.run("update sources set status = 'attention', last_error = ? where id = ? and workspace_id = ?", [message, sourceId, workspaceId]);
+    await db.run("insert into dead_letters (workspace_id, source_id, error, attempt) values (?, ?, ?, ?)", [workspaceId, sourceId, message, MAX_ATTEMPTS]);
+    await db.run("insert into audit_events (workspace_id, user_id, action, resource_type, resource_id, details) values (?, ?, ?, ?, ?, ?)", [workspaceId, userId, "Source ingestion failed", "source", sourceId, JSON.stringify({ error: message })]);
     throw error instanceof Error ? error : new Error(message);
   }
 
@@ -63,34 +63,34 @@ export async function ingestSource(workspaceId: string, userId: string, sourceId
   const curatedDir = `curated/${sourceId}`;
 
   const schemaVersion = schemaFingerprint(records);
-  const applied = withTransaction(() => {
-    const result = applyRecords(db, { workspaceId, sourceId, sourceName: source.name, records, complete: read.complete, rawLocator, curatedDir, schemaVersion, originals, writeCurated: (key, body) => lake.put(key, body) });
-    db.prepare("update sources set last_sync = datetime('now'), status = 'connected', last_error = null, sync_cursor = ? where id = ? and workspace_id = ?").run(read.cursor ?? null, sourceId, workspaceId);
-    db.prepare("insert into audit_events (workspace_id, user_id, action, resource_type, resource_id, details) values (?, ?, ?, ?, ?, ?)").run(workspaceId, userId, "Source ingested", "source", sourceId, JSON.stringify({ recordsRead: records.length, ...result, schemaVersion }));
+  const applied = await withTransaction(async () => {
+    const result = await applyRecords(db, { workspaceId, sourceId, sourceName: source.name, records, complete: read.complete, rawLocator, curatedDir, schemaVersion, originals, writeCurated: (key, body) => lake.put(key, body) });
+    await db.run("update sources set last_sync = datetime('now'), status = 'connected', last_error = null, sync_cursor = ? where id = ? and workspace_id = ?", [read.cursor ?? null, sourceId, workspaceId]);
+    await db.run("insert into audit_events (workspace_id, user_id, action, resource_type, resource_id, details) values (?, ?, ?, ?, ?, ?)", [workspaceId, userId, "Source ingested", "source", sourceId, JSON.stringify({ recordsRead: records.length, ...result, schemaVersion })]);
     return result;
   });
 
   try { await lake.flush(); }
   catch (error) {
     const message = `Catalog updated but the lake write failed: ${error instanceof Error ? error.message : "unknown error"}`;
-    db.prepare("update sources set status = 'attention', last_error = ? where id = ? and workspace_id = ?").run(message, sourceId, workspaceId);
+    await db.run("update sources set status = 'attention', last_error = ? where id = ? and workspace_id = ?", [message, sourceId, workspaceId]);
     throw new Error(message);
   }
 
-  if (applied.chunksWritten > 0 && getEmbeddingRuntime(workspaceId)) enqueueJob(db, { workspaceId, kind: "embed", requestedBy: userId });
+  if (applied.chunksWritten > 0 && await getEmbeddingRuntime(workspaceId)) await enqueueJob(db, { workspaceId, kind: "embed", requestedBy: userId });
   return { sourceId, recordsRead: records.length, recordsWritten: applied.added + applied.updated, ...applied, schemaVersion, rawLocator, completedAt: new Date().toISOString() };
 }
 
 export async function testSourceConnection(workspaceId: string, sourceId: string) {
-  const db = getDb();
-  const source = db.prepare("select id, workspace_id, name, kind, locator, secret_config, sync_cursor from sources where id = ? and workspace_id = ? and deleted_at is null").get(sourceId, workspaceId) as SourceRow | undefined;
+  const db = await getDb();
+  const source = await db.get<SourceRow>("select id, workspace_id, name, kind, locator, secret_config, sync_cursor from sources where id = ? and workspace_id = ? and deleted_at is null", [sourceId, workspaceId]);
   if (!source) throw new Error("Source not found in this workspace.");
   try {
     const read = await readSourceWithRetry({ ...source, sync_cursor: null });
-    db.prepare("update sources set status = 'connected', last_error = null where id = ? and workspace_id = ?").run(sourceId, workspaceId);
+    await db.run("update sources set status = 'connected', last_error = null where id = ? and workspace_id = ?", [sourceId, workspaceId]);
     return { sourceId, sourceName: source.name, recordsAvailable: read.records.length };
   } catch (error) {
-    db.prepare("update sources set status = 'attention', last_error = ? where id = ? and workspace_id = ?").run(error instanceof Error ? error.message : "Connection test failed.", sourceId, workspaceId);
+    await db.run("update sources set status = 'attention', last_error = ? where id = ? and workspace_id = ?", [error instanceof Error ? error.message : "Connection test failed.", sourceId, workspaceId]);
     throw error;
   }
 }

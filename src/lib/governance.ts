@@ -1,4 +1,5 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./sql/types.ts";
+import { jsonArrayContainsAny } from "./sql/dialect.ts";
 
 export type AccessRole = "viewer" | "analyst" | "admin" | "owner";
 const ROLE_RANK: Record<AccessRole, number> = { viewer: 0, analyst: 1, admin: 2, owner: 3 };
@@ -12,8 +13,8 @@ export function canAccessSource(userRole: string, sourceAccessRole: string) {
 }
 
 /** Source ids (including deleted ones, for answer history) that a role may read. */
-export function accessibleSourceIds(db: Database.Database, workspaceId: string, role: string) {
-  const rows = db.prepare("select id, access_role from sources where workspace_id = ?").all(workspaceId) as Array<{ id: string; access_role: string | null }>;
+export async function accessibleSourceIds(db: Db, workspaceId: string, role: string) {
+  const rows = await db.all<{ id: string; access_role: string | null }>("select id, access_role from sources where workspace_id = ?", [workspaceId]);
   return rows.filter((row) => canAccessSource(role, row.access_role ?? "viewer")).map((row) => row.id);
 }
 
@@ -33,9 +34,9 @@ export function recordPrincipals(role: string, email: string | undefined) {
 }
 
 /** SQL predicate on catalog_records alias `r`: rows without an ACL, or whose ACL contains one of the principals. */
-export function recordAclClause(principals: string[] | undefined) {
+export function recordAclClause(db: Pick<Db, "dialect">, principals: string[] | undefined) {
   if (!principals) return { clause: "", params: [] as string[] };
-  return { clause: `and (r.allowed_principals is null or exists (select 1 from json_each(r.allowed_principals) p where p.value in (${principals.map(() => "?").join(",")})))`, params: principals };
+  return { clause: `and (r.allowed_principals is null or ${jsonArrayContainsAny(db, "r.allowed_principals", principals.length)})`, params: principals };
 }
 
 export function isRecordVisible(allowedPrincipals: string | null, principals: string[] | undefined) {
@@ -79,9 +80,9 @@ export function maskRecordColumns<T extends { content: string; fields: string[];
 
 export type AuditExportRow = { id: number; created_at: string; user_email: string | null; action: string; resource_type: string; resource_id: string | null; details: string };
 
-export function listAuditForExport(db: Database.Database, workspaceId: string, from?: string, to?: string, limit = 50_000) {
-  return db.prepare(`select a.id, a.created_at, u.email as user_email, a.action, a.resource_type, a.resource_id, a.details from audit_events a left join users u on u.id = a.user_id
-    where a.workspace_id = ? and (? is null or a.created_at >= ?) and (? is null or a.created_at < ?) order by a.created_at, a.id limit ?`).all(workspaceId, from ?? null, from ?? null, to ?? null, to ?? null, limit) as AuditExportRow[];
+export async function listAuditForExport(db: Db, workspaceId: string, from?: string, to?: string, limit = 50_000) {
+  return await db.all<AuditExportRow>(`select a.id, a.created_at, u.email as user_email, a.action, a.resource_type, a.resource_id, a.details from audit_events a left join users u on u.id = a.user_id
+    where a.workspace_id = ? and (? is null or a.created_at >= ?) and (? is null or a.created_at < ?) order by a.created_at, a.id limit ?`, [workspaceId, from ?? null, from ?? null, to ?? null, to ?? null, limit]);
 }
 
 function csvCell(value: unknown) {

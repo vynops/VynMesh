@@ -1,24 +1,27 @@
-import Database from "better-sqlite3";
 import { applyRecords } from "../../src/lib/catalog-writer.ts";
 import type { IngestedRecord } from "../../src/lib/connectors.ts";
 import { normalize } from "../../src/lib/embeddings.ts";
 import { migratePlatformSchema, SCHEMA_SQL } from "../../src/lib/schema.ts";
+import { execDdl } from "../../src/lib/sql/dialect.ts";
+import type { Db } from "../../src/lib/sql/types.ts";
+import { createTestDb } from "./test-db.ts";
 
-export function createIndexDb() {
-  const db = new Database(":memory:");
-  db.pragma("foreign_keys = ON");
-  db.exec(SCHEMA_SQL);
-  migratePlatformSchema(db);
-  db.prepare("insert into workspaces (id, name) values ('ws', 'Test')").run();
+export { createTestDb, testDialect } from "./test-db.ts";
+
+export async function createIndexDb() {
+  const db = await createTestDb();
+  await execDdl(db, SCHEMA_SQL);
+  await migratePlatformSchema(db);
+  await db.run("insert into workspaces (id, name) values ('ws', 'Test')");
   return db;
 }
 
-export function addSource(db: Database.Database, id: string, name = id, extra: { syncIntervalMinutes?: number; lastSync?: string } = {}) {
-  db.prepare("insert into sources (id, workspace_id, name, kind, locator, sync_interval_minutes, last_sync) values (?, 'ws', ?, 'file', ?, ?, ?)").run(id, name, `${id}.json`, extra.syncIntervalMinutes ?? 0, extra.lastSync ?? null);
+export async function addSource(db: Db, id: string, name = id, extra: { syncIntervalMinutes?: number; lastSync?: string } = {}) {
+  await db.run("insert into sources (id, workspace_id, name, kind, locator, sync_interval_minutes, last_sync) values (?, 'ws', ?, 'file', ?, ?, ?)", [id, name, `${id}.json`, extra.syncIntervalMinutes ?? 0, extra.lastSync ?? null]);
 }
 
-export function ingest(db: Database.Database, sourceId: string, records: IngestedRecord[], complete = true) {
-  return db.transaction(() => applyRecords(db, { workspaceId: "ws", sourceId, sourceName: sourceId, records, complete, rawLocator: "raw", curatedDir: "curated", schemaVersion: "test", writeCurated: () => undefined }))();
+export function ingest(db: Db, sourceId: string, records: IngestedRecord[], complete = true) {
+  return db.transaction(() => applyRecords(db, { workspaceId: "ws", sourceId, sourceName: sourceId, records, complete, rawLocator: "raw", curatedDir: "curated", schemaVersion: "test", writeCurated: () => undefined }));
 }
 
 export function doc(locator: string, content: string, title = locator): IngestedRecord {

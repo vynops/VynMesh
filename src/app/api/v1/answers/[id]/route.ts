@@ -8,7 +8,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const { caller, error } = await authenticateApi(request);
   if (error) return error;
   const { id } = await params;
-  const answer = getInvestigation(caller.workspaceId, caller.role, caller.email, id);
+  const answer = await getInvestigation(caller.workspaceId, caller.role, caller.email, id);
   if (!answer) return NextResponse.json({ error: "Answer not found." }, { status: 404 });
   return NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
 }

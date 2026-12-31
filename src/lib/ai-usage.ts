@@ -1,4 +1,4 @@
-import type Database from "better-sqlite3";
+import type { Db } from "./sql/types.ts";
 
 export const AI_USAGE_SCHEMA = `
 create table if not exists ai_usage_events (
@@ -59,18 +59,19 @@ export function readProviderUsage(provider: string, payload: unknown): TokenUsag
   return { promptTokens, completionTokens, totalTokens: tokenCount(usage.total_tokens) ?? addTokens(promptTokens, completionTokens) };
 }
 
-export async function requestAiWithUsage(database: Database.Database, request: {
+export async function requestAiWithUsage(database: Db, request: {
   workspaceId: string; provider: string; model: string; endpoint: string; init: RequestInit;
 }) {
-  const { lastInsertRowid } = database.prepare(
-    "insert into ai_usage_events (workspace_id, provider, model) values (?, ?, ?)",
-  ).run(request.workspaceId, request.provider, request.model);
+  const { id } = (await database.get<{ id: number }>(
+    "insert into ai_usage_events (workspace_id, provider, model) values (?, ?, ?) returning id",
+    [request.workspaceId, request.provider, request.model],
+  ))!;
   const response = await fetch(request.endpoint, request.init);
   if (!response.ok) return { response, payload: null, usage: null };
   const payload: unknown = await response.json();
   const usage = readProviderUsage(request.provider, payload);
-  database.prepare("update ai_usage_events set prompt_tokens = ?, completion_tokens = ?, total_tokens = ? where id = ?")
-    .run(usage.promptTokens, usage.completionTokens, usage.totalTokens, lastInsertRowid);
+  await database.run("update ai_usage_events set prompt_tokens = ?, completion_tokens = ?, total_tokens = ? where id = ?",
+    [usage.promptTokens, usage.completionTokens, usage.totalTokens, id]);
   return { response, payload, usage };
 }
 
@@ -80,15 +81,13 @@ const TOTALS_SQL = `select count(*) as requests,
   coalesce(sum(total_tokens), 0) as totalTokens, count(total_tokens) as totalReported
   from ai_usage_events where workspace_id = ?`;
 
-export function getAiUsageSummary(database: Database.Database, workspaceId: string, now = new Date()): AiUsageSummary {
+export async function getAiUsageSummary(database: Db, workspaceId: string, now = new Date()): Promise<AiUsageSummary> {
   const midnight = (offset: number) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset)).toISOString();
-  const today = database.prepare(`${TOTALS_SQL} and created_at >= ? and created_at < ?`)
-    .get(workspaceId, midnight(0), midnight(1)) as UsageTotals;
-  const allTime = database.prepare(TOTALS_SQL).get(workspaceId) as UsageTotals;
-  const last7DaysByModel = database.prepare(`select substr(created_at, 1, 10) as date, provider, model,
+  const today = (await database.get<UsageTotals>(`${TOTALS_SQL} and created_at >= ? and created_at < ?`, [workspaceId, midnight(0), midnight(1)]))!;
+  const allTime = (await database.get<UsageTotals>(TOTALS_SQL, [workspaceId]))!;
+  const last7DaysByModel = await database.all<AiUsageSummary["last7DaysByModel"][number]>(`select substr(created_at, 1, 10) as date, provider, model,
     count(*) as requests, coalesce(sum(total_tokens), 0) as totalTokens, count(total_tokens) as totalReported
     from ai_usage_events where workspace_id = ? and created_at >= ? and created_at < ?
-    group by date, provider, model order by date desc, provider collate nocase, model collate nocase`)
-    .all(workspaceId, midnight(-6), midnight(1)) as AiUsageSummary["last7DaysByModel"];
+    group by substr(created_at, 1, 10), provider, model order by date desc, lower(provider), lower(model)`, [workspaceId, midnight(-6), midnight(1)]);
   return { today, allTime, last7DaysByModel };
 }

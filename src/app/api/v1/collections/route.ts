@@ -8,5 +8,5 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   const { caller, error } = await authenticateApi(request);
   if (error) return error;
-  return NextResponse.json({ collections: listCollections(getDb(), caller.workspaceId, caller.role) }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ collections: await listCollections(await getDb(), caller.workspaceId, caller.role) }, { headers: { "Cache-Control": "no-store" } });
 }

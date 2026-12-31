@@ -1,6 +1,8 @@
+import type { Db } from "./sql/types.ts";
+
 type Bucket = { count: number; resetAt: number };
-type SqlDb = { prepare(sql: string): { get(...args: unknown[]): unknown; run(...args: unknown[]): unknown } };
-export type RateLimitStore = { hit(key: string, windowMs: number, now: number): number };
+
+export type RateLimitStore = { hit(key: string, windowMs: number, now: number): number | Promise<number> };
 
 const buckets = new Map<string, Bucket>();
 
@@ -15,17 +17,17 @@ export const memoryRateLimitStore: RateLimitStore = {
 };
 
 /** Fixed-window counter in the shared database, so every app instance using the same database enforces one limit. */
-export function sqliteRateLimitStore(db: SqlDb): RateLimitStore {
-  const upsert = db.prepare(`insert into rate_limits (key, count, reset_at) values (?, 1, ?)
+const UPSERT = `insert into rate_limits (key, count, reset_at) values (?, 1, ?)
     on conflict (key) do update set count = case when rate_limits.reset_at < ? then 1 else rate_limits.count + 1 end,
       reset_at = case when rate_limits.reset_at < ? then excluded.reset_at else rate_limits.reset_at end
-    returning count`);
-  const prune = db.prepare("delete from rate_limits where reset_at < ?");
+    returning count`;
+
+export function sqlRateLimitStore(db: Db): RateLimitStore {
   let lastPrune = 0;
   return {
-    hit(key, windowMs, now) {
-      if (now - lastPrune > 60_000) { lastPrune = now; prune.run(now); }
-      return (upsert.get(key, now + windowMs, now, now) as { count: number }).count;
+    async hit(key, windowMs, now) {
+      if (now - lastPrune > 60_000) { lastPrune = now; await db.run("delete from rate_limits where reset_at < ?", [now]); }
+      return (await db.get<{ count: number }>(UPSERT, [key, now + windowMs, now, now]))!.count;
     },
   };
 }
@@ -33,9 +35,9 @@ export function sqliteRateLimitStore(db: SqlDb): RateLimitStore {
 let store: RateLimitStore = memoryRateLimitStore;
 export function setRateLimitStore(next: RateLimitStore) { store = next; }
 
-export function checkRateLimit(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
-  try { return store.hit(key, windowMs, now) <= limit; }
-  catch { return memoryRateLimitStore.hit(key, windowMs, now) <= limit; }
+export async function checkRateLimit(key: string, limit: number, windowMs: number, now = Date.now()): Promise<boolean> {
+  try { return (await store.hit(key, windowMs, now)) <= limit; }
+  catch { return (await memoryRateLimitStore.hit(key, windowMs, now)) <= limit; }
 }
 
 export function clientKey(request: Request): string {
