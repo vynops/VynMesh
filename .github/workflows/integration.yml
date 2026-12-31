@@ -14,6 +14,9 @@ permissions:
 concurrency:
   group: integration-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # The official minio/minio image is no longer published on Docker Hub; this is the same MinIO server, pinned.
+  MINIO_IMAGE: bitnamilegacy/minio:2025.7.23-debian-12-r5
 
 jobs:
   docker:
@@ -60,8 +63,9 @@ jobs:
         if: matrix.lake == 's3'
         run: |
           docker network create vm
-          docker run -d --name minio --network vm -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 minio/minio server /data
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+          docker run -d --name minio --network vm -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 "$MINIO_IMAGE"
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+          curl -sf http://127.0.0.1:9000/minio/health/live || { docker logs minio; exit 1; }
           AWS_ACCESS_KEY_ID=vmtest AWS_SECRET_ACCESS_KEY=vmtest-secret-123 aws --endpoint-url http://127.0.0.1:9000 --region us-east-1 s3 mb s3://vynmesh-lake
       - name: Start container
         run: |
@@ -173,9 +177,11 @@ jobs:
       - name: Start PostgreSQL (pgvector) and MinIO
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=vmtest pgvector/pgvector:pg16
-          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 minio/minio server /data
-          for i in $(seq 1 30); do docker exec pg pg_isready -U postgres && break; sleep 2; done
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 "$MINIO_IMAGE"
+          for i in $(seq 1 30); do docker exec pg pg_isready -U postgres -h 127.0.0.1 && break; sleep 2; done
+          docker exec pg pg_isready -U postgres -h 127.0.0.1 || { docker logs pg; exit 1; }
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+          curl -sf http://127.0.0.1:9000/minio/health/live || { docker logs minio; exit 1; }
       - run: npm ci
       - name: Live connector tests
         run: node --test tests/live/postgres.live.test.ts tests/live/s3.live.test.ts

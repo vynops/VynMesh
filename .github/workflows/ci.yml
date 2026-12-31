@@ -16,6 +16,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - name: Generate Next.js route types (LayoutProps, PageProps)
+        run: npx next typegen
       - run: npx tsc --noEmit
       - run: npm test
       - name: Release gate (answer-quality evals)
