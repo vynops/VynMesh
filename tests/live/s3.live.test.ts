@@ -30,7 +30,8 @@ describe("S3 connector and lake (live)", { skip }, () => {
     // Buckets are only created on a self-hosted endpoint (MinIO); on AWS the bucket must already exist.
     if (endpoint) await client.send(new HeadBucketCommand({ Bucket: bucket })).catch(() => client.send(new CreateBucketCommand({ Bucket: bucket })));
     const put = (key: string, body: string, tagging?: string) => client.send(new PutObjectCommand({ Bucket: bucket, Key: `${prefix}${key}`, Body: body, Tagging: tagging }));
-    await put("docs/policy.txt", "Payment reviews above 10k need two approvers.", "vm-acl=alice%40example.com%2Cbob%40example.com");
+    // S3 tag values cannot contain commas, so principals are space-separated.
+    await put("docs/policy.txt", "Payment reviews above 10k need two approvers.", "vm-acl=alice%40example.com%20bob%40example.com");
     await put("docs/rates.json", JSON.stringify([{ id: "r1", currency: "EUR", rate: 1.1 }, { id: "r2", currency: "GBP", rate: 1.3 }]));
     await put("docs/image.bin", "not a supported document");
     await put("other/outside.txt", "This file is outside the configured prefix.");
