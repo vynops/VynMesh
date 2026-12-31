@@ -4,6 +4,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { CheckCircle, Eye, EyeOff, Loader2, Save, ShieldCheck, XCircle } from "lucide-react";
 import { AI_PROVIDERS } from "@/lib/ai-providers";
 import UpdaterPanel from "./UpdaterPanel";
+import VersionPanel from "./VersionPanel";
 import AuditLogPanel from "./AuditLogPanel";
 import AiUsagePanel from "./AiUsagePanel";
 import ApiTokensPanel from "./ApiTokensPanel";
@@ -74,7 +75,7 @@ export default function SettingsPanel() {
           {tab === "security" && <div className="settings-card security-card"><div className="settings-card-heading"><div><h4>Security status</h4><p>Current protections applied to this workspace.</p></div></div><p><ShieldCheck size={16} /> PII redaction is enabled for ingested records.</p><p><ShieldCheck size={16} /> Connector credentials are encrypted at rest.</p><p><ShieldCheck size={16} /> Workspace settings require an administrator role.</p></div>}
           {tab === "audit" && <AuditLogPanel />}
           {tab === "tokens" && <ApiTokensPanel />}
-    {tab === "about" && <UpdaterPanel />}
+    {tab === "about" && <><VersionPanel /><UpdaterPanel /></>}
     </div>
   </section>;
 }

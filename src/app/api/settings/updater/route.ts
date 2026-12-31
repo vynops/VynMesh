@@ -23,7 +23,7 @@ export async function GET() {
       // Approver grants live in the app database, so report them even before the updater is configured.
       let approver: "owner" | "admin" | null = null;
       try { approver = await authorizeApprover({ root: process.cwd(), approverUserIds: [] }, session.userId, session.workspaceId); } catch { approver = null; }
-      return Response.json({ enabled: false, installed: null, approver, error: "Updater is not configured. Installed release and latest release are unknown." }, { headers: { "Cache-Control": "no-store" } });
+      return Response.json({ configured: false, enabled: false, installed: null, approver }, { headers: { "Cache-Control": "no-store" } });
     }
     const { manifest } = await installed(config);
     const job = await getJob(config);

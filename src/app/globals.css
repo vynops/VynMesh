@@ -106,6 +106,10 @@ button { cursor: pointer; }
 .settings-kicker { color: var(--accent) !important; font-size: 11px !important; font-weight: 700; margin-bottom: 5px !important; }
 .settings-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 18px; display: grid; gap: 14px; }
 .updater-card { font-size: 12px; line-height: 1.5; }
+.updater-card p { margin: 0; }
+.updater-card a { color: var(--accent); }
+.updater-card ul { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow-y: auto; }
+.updater-actions { display: flex; align-items: center; gap: 10px; }
 .settings-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; }
 .settings-tabs button { border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); padding: 9px 14px; font-size: 13px; font-weight: 600; white-space: nowrap; margin-bottom: -1px; }
 .settings-tabs button:hover { color: var(--text); }

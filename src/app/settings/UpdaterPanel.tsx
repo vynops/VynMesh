@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Job } from "@/lib/updater-core";
 
 type Status = {
-  enabled: boolean; disabledReason?: string; error?: string;
+  configured?: boolean; enabled: boolean; disabledReason?: string; error?: string;
   installed: { version: string; commit: string; publishedAt: string } | null;
   job?: Job | null; check?: { status: string; at: string; error?: string } | null;
   locked?: boolean; approver?: "owner" | "admin" | null;
@@ -51,16 +51,18 @@ export default function UpdaterPanel() {
     status.check?.status !== "failed";
   const canApprove = releaseReady && Boolean(status?.approver);
   return <div className="settings-card updater-card">
-    <div className="settings-card-heading"><div><h4>About</h4><p>Signed GitHub releases. Verification never changes application files.</p></div></div>
-    <p>Installed: {status?.installed ? `${status.installed.version} (${status.installed.commit.slice(0, 12)}) · ${status.installed.publishedAt}` : "Unknown — trusted release baseline unavailable"}</p>
+    <div className="settings-card-heading"><div><h4>Signed release installation</h4><p>Signed GitHub releases, verified against this server&apos;s pinned key.</p></div></div>
+    <p>Signed baseline: {status?.installed ? `${status.installed.version} (${status.installed.commit.slice(0, 12)}) · ${status.installed.publishedAt}` : "Not enrolled"}</p>
     <p>Installation: {status?.enabled ? "Operator enabled; individual approval required" : status?.disabledReason ?? "Disabled by default"}</p>
-    {status && <p>Update approval: {status.approver === "owner" ? "You can approve as workspace owner" : status.approver === "admin" ? "You can approve as an operator-authorized admin" : "Not authorized — owners only, or admins authorized by the host operator (npm run updater:approver)"}{status.approver && !status.enabled ? " once installation is enabled." : "."}</p>}
+    <p className="muted">Verification never modifies application files. Client data, secrets, dependencies and configuration are not updated. Installation stops the app while building.</p>
+    {status?.configured === false && <p>Signed installation is not configured on this server (VYNMESH_UPDATER_CONFIG is not set). Version information above is read from GitHub; upgrade manually.</p>}
+    {status && status.configured !== false && <p>Update approval: {status.approver === "owner" ? "You can approve as workspace owner" : status.approver === "admin" ? "You can approve as an operator-authorized admin" : "Not authorized — owners only, or admins authorized by the host operator (npm run updater:approver)"}{status.approver && !status.enabled ? " once installation is enabled." : "."}</p>}
     {status?.error && <p className="settings-error">{status.error}</p>}
     {error && <p className="settings-error">{error}</p>}
     {status?.locked && <p>Updater lock held: an operation is active or interrupted. Operator inspection is required if progress stops.</p>}
     {status?.check?.status === "failed" && <p className="settings-error">Latest check failed: {status.check.error}. Previous verification is not a current release check.</p>}
-    {!job && <p>Latest published release: unknown — run verification.</p>}
-    <button type="button" className="btn-secondary" disabled={busy || !status?.installed} onClick={() => void act("verify")}>Check latest &amp; verify (read-only)</button>
+    {!job && status?.configured !== false && <p>Latest signed release: not verified yet.</p>}
+    <div className="updater-actions"><button type="button" className="btn-secondary" disabled={busy || !status?.installed} onClick={() => void act("verify")}>Check latest release</button><span className="muted">Read-only verification</span></div>
     {job && <>
       <p>Last verified release: {job.release.version} ({job.release.commit.slice(0, 12)}) · {job.release.publishedAt}</p>
       <p>Worker status: {job.phase} · {job.updatedAt}</p>
@@ -76,5 +78,6 @@ export default function UpdaterPanel() {
       </label><label>Current local administrator password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
         <button type="button" className="btn-primary" disabled={busy || approval !== "INSTALL THIS RELEASE" || !password} onClick={() => void act("approve")}>Approve installation of {job.release.version}</button></>}
     </>}
+    <p className="muted">Check, verification and installation events are recorded in Settings &gt; Audit log.</p>
   </div>;
 }
