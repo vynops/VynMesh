@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { dataRoot, getDb, withTransaction } from "@/lib/db";
 import { getLakeStorage } from "@/lib/lake-storage";
-import { readDocumentSource, readJsonSource, readPostgresSource, readSqliteSource, type IngestedRecord, type SourceRead } from "@/lib/connectors";
-import { readFileSource, readMicrosoftSource, readRestSource, readS3Source, readSnowflakeSource } from "@/lib/connector-adapters";
+import type { IngestedRecord, SourceRead } from "@/lib/connectors";
+import { readWithConnector } from "@/lib/connector-sdk";
 import { ConnectorError } from "@/lib/connector-limits";
 import { applyRecords } from "@/lib/catalog-writer";
 import { enqueueJob } from "@/lib/sync-jobs";
@@ -17,26 +17,9 @@ const MAX_ATTEMPTS = 3;
 
 function delay(ms: number) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
-async function readSource(source: SourceRow): Promise<SourceRead> {
-  const full = (records: IngestedRecord[]): SourceRead => ({ records, complete: true });
-  if (source.kind === "sqlite") return full(await readSqliteSource(source.locator));
-  if (source.kind === "json") return full(await readJsonSource(source.locator));
-  if (source.kind === "file") return full(await readFileSource(source.locator));
-  if (source.kind === "document") return full(await readDocumentSource(source.locator));
-  const config = decryptConfig(source.secret_config ?? "");
-  if (source.kind === "postgres") {
-    if (!config.connectionString || !config.query) throw new ConnectorError("This source is missing its database connection details.", false);
-    return readPostgresSource(config.connectionString, config.query, { keyColumn: config.keyColumn || undefined, cursorColumn: config.cursorColumn || undefined, lastCursor: source.sync_cursor ?? undefined });
-  }
-  if (source.kind === "rest" && !config.url) config.url = source.locator;
-  if (source.kind === "s3" && !config.bucket) config.bucket = source.locator;
-  if (source.kind === "sharepoint" && !config.endpoint) config.endpoint = source.locator;
-  if (source.kind === "s3") return full(await readS3Source(config));
-  if (source.kind === "rest") return full(await readRestSource(config));
-  if (source.kind === "sharepoint") return full(await readMicrosoftSource(config, "sharepoint"));
-  if (source.kind === "onedrive") return full(await readMicrosoftSource(config, "onedrive"));
-  if (source.kind === "snowflake") return full(await readSnowflakeSource(config));
-  throw new ConnectorError(`Unsupported source kind: ${source.kind}`, false);
+function readSource(source: SourceRow): Promise<SourceRead> {
+  const config = ["file", "document", "json", "sqlite"].includes(source.kind) ? {} : decryptConfig(source.secret_config ?? "");
+  return readWithConnector(source.kind, { locator: source.locator, config, cursor: source.sync_cursor ?? undefined });
 }
 
 /** Retries transient failures only; configuration/permission errors fail fast with a clear message. */

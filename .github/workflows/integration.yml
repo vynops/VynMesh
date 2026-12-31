@@ -1,0 +1,252 @@
+name: Integration
+# Proves the shipped artifacts work end to end: the Docker image (amd64 + arm64), the Helm chart on a real
+# Kubernetes cluster (kind), and the PostgreSQL / S3 / Snowflake / Microsoft 365 connectors against live services.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1" # weekly, catches drift in base images and SaaS APIs
+permissions:
+  contents: read
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    name: Docker image (${{ matrix.arch }}${{ matrix.lake == 's3' && ', S3 lake' || '' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            lake: s3
+            health_timeout: 180
+          - arch: arm64 # emulated with QEMU; slow but matches ARM servers
+            lake: local
+            health_timeout: 600
+    env:
+      IMAGE: vynmesh:${{ github.sha }}
+      SMOKE_PASSWORD: Smoke-${{ github.run_id }}-Pass
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch != 'amd64'
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: ${{ env.IMAGE }}
+          build-args: VYNMESH_BUILD_COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+      - name: Generate runtime secrets
+        run: |
+          for name in CONNECTOR_CONFIG_KEY VYNMESH_SESSION_SECRET; do
+            value=$(openssl rand -hex 32); echo "::add-mask::$value"; echo "$name=$value" >> "$GITHUB_ENV"
+          done
+      - name: Start MinIO for the S3 lake
+        if: matrix.lake == 's3'
+        run: |
+          docker network create vm
+          docker run -d --name minio --network vm -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 minio/minio server /data
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+          AWS_ACCESS_KEY_ID=vmtest AWS_SECRET_ACCESS_KEY=vmtest-secret-123 aws --endpoint-url http://127.0.0.1:9000 --region us-east-1 s3 mb s3://vynmesh-lake
+      - name: Start container
+        run: |
+          lake_args=()
+          if [ "${{ matrix.lake }}" = "s3" ]; then
+            lake_args=(--network vm -e VYNMESH_LAKE_DRIVER=s3 -e VYNMESH_LAKE_S3_BUCKET=vynmesh-lake -e VYNMESH_LAKE_S3_ENDPOINT=http://minio:9000
+              -e VYNMESH_LAKE_S3_REGION=us-east-1 -e VYNMESH_LAKE_S3_SSE=none -e AWS_ACCESS_KEY_ID=vmtest -e AWS_SECRET_ACCESS_KEY=vmtest-secret-123)
+          fi
+          docker run -d --name vynmesh --platform linux/${{ matrix.arch }} -p 3090:3090 -v vynmesh-data:/app/data \
+            -e CONNECTOR_CONFIG_KEY -e VYNMESH_SESSION_SECRET "${lake_args[@]}" "$IMAGE"
+      - name: Smoke test (first run)
+        run: node scripts/smoke-test.mjs --base http://127.0.0.1:3090 --commit ${{ github.sha }} --password "$SMOKE_PASSWORD" --first-run --timeout ${{ matrix.health_timeout }}
+      - name: Runs as non-root and reports healthy
+        run: |
+          test "$(docker exec vynmesh id -u)" = "1000"
+          for i in $(seq 1 60); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' vynmesh); echo "health: $status"
+            [ "$status" = "healthy" ] && exit 0; sleep 10
+          done
+          exit 1
+      - name: Lake objects were written to S3
+        if: matrix.lake == 's3'
+        run: AWS_ACCESS_KEY_ID=vmtest AWS_SECRET_ACCESS_KEY=vmtest-secret-123 aws --endpoint-url http://127.0.0.1:9000 --region us-east-1 s3 ls s3://vynmesh-lake/ --recursive | grep -E ' (raw|curated)/'
+      - name: Restart and verify data persisted
+        run: |
+          docker restart vynmesh
+          node scripts/smoke-test.mjs --base http://127.0.0.1:3090 --commit ${{ github.sha }} --password "$SMOKE_PASSWORD" --timeout ${{ matrix.health_timeout }}
+      - name: Container logs
+        if: failure()
+        run: docker logs vynmesh || true
+
+  helm:
+    name: Helm chart on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+      CHART: deploy/helm/vynmesh
+      SMOKE_PASSWORD: Smoke-${{ github.run_id }}-Pass
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: azure/setup-helm@v4
+      - name: Lint and template checks
+        run: |
+          helm lint "$CHART" --set image.tag="$IMAGE_TAG" --set secrets.existingSecret=vynmesh-secrets
+          helm template vynmesh "$CHART" --set image.tag="$IMAGE_TAG" --set secrets.existingSecret=vynmesh-secrets > rendered.yaml
+          grep -q 'replicas: 1' rendered.yaml
+          grep -q 'type: Recreate' rendered.yaml
+          grep -q 'helm.sh/resource-policy: keep' rendered.yaml
+          if helm template vynmesh "$CHART" --set secrets.existingSecret=vynmesh-secrets > /dev/null 2>&1; then echo "chart must refuse a missing image.tag"; exit 1; fi
+          if helm template vynmesh "$CHART" --set image.tag="$IMAGE_TAG" > /dev/null 2>&1; then echo "chart must refuse missing secrets"; exit 1; fi
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: vynmesh:${{ github.sha }}
+          build-args: VYNMESH_BUILD_COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=docker-amd64
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: vynmesh
+      - name: Install chart
+        run: |
+          kind load docker-image "vynmesh:$IMAGE_TAG" --name vynmesh
+          kubectl create secret generic vynmesh-secrets \
+            --from-literal=CONNECTOR_CONFIG_KEY="$(openssl rand -hex 32)" --from-literal=VYNMESH_SESSION_SECRET="$(openssl rand -hex 32)"
+          helm install vynmesh "$CHART" --set image.repository=vynmesh --set image.tag="$IMAGE_TAG" --set image.pullPolicy=Never \
+            --set secrets.existingSecret=vynmesh-secrets --wait --timeout 10m
+      - name: Smoke test (first run)
+        run: |
+          kubectl port-forward svc/vynmesh 3090:3090 > port-forward.log 2>&1 &
+          node scripts/smoke-test.mjs --base http://127.0.0.1:3090 --commit "$IMAGE_TAG" --password "$SMOKE_PASSWORD" --first-run --timeout 120
+      - name: Upgrade replaces the pod and keeps the data
+        run: |
+          old_pod=$(kubectl get pod -l app.kubernetes.io/instance=vynmesh -o jsonpath='{.items[0].metadata.name}')
+          helm upgrade vynmesh "$CHART" --reuse-values --set-string podAnnotations.rolledAt="$(date +%s)" --wait --timeout 10m
+          kubectl wait --for=delete "pod/$old_pod" --timeout=120s
+          pkill -f "kubectl port-forward" || true
+          kubectl port-forward svc/vynmesh 3090:3090 >> port-forward.log 2>&1 &
+          node scripts/smoke-test.mjs --base http://127.0.0.1:3090 --commit "$IMAGE_TAG" --password "$SMOKE_PASSWORD" --timeout 120
+      - name: Uninstall keeps the data volume
+        run: |
+          pkill -f "kubectl port-forward" || true
+          helm uninstall vynmesh --wait
+          kubectl get pvc vynmesh-data
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get all,pvc -o wide || true
+          kubectl describe pods -l app.kubernetes.io/instance=vynmesh || true
+          kubectl logs -l app.kubernetes.io/instance=vynmesh --tail=200 || true
+          cat port-forward.log || true
+
+  live-services:
+    name: Live PostgreSQL + S3 (MinIO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Start PostgreSQL (pgvector) and MinIO
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=vmtest pgvector/pgvector:pg16
+          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=vmtest -e MINIO_ROOT_PASSWORD=vmtest-secret-123 minio/minio server /data
+          for i in $(seq 1 30); do docker exec pg pg_isready -U postgres && break; sleep 2; done
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9000/minio/health/live && break; sleep 2; done
+      - run: npm ci
+      - name: Live connector tests
+        run: node --test tests/live/postgres.live.test.ts tests/live/s3.live.test.ts
+        env:
+          VYNMESH_LIVE_REQUIRE: postgres,s3
+          VYNMESH_LIVE_PG_URL: postgres://postgres:vmtest@127.0.0.1:5432/postgres
+          VYNMESH_LIVE_S3_ENDPOINT: http://127.0.0.1:9000
+          VYNMESH_LIVE_S3_ACCESS_KEY: vmtest
+          VYNMESH_LIVE_S3_SECRET_KEY: vmtest-secret-123
+          VYNMESH_LIVE_S3_BUCKET: vynmesh-live
+
+  live-saas:
+    name: Live Snowflake + Microsoft 365
+    # Repository secrets are not available to pull requests from forks; run on main, tags, schedule, and manual runs.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Live SaaS connector tests (skip when their secrets are not configured)
+        run: node --test tests/live/snowflake.live.test.ts tests/live/microsoft.live.test.ts
+        env:
+          # Set the repository variable to "snowflake,microsoft" once the secrets exist, so missing secrets fail instead of skipping.
+          VYNMESH_LIVE_REQUIRE: ${{ vars.VYNMESH_LIVE_REQUIRE }}
+          VYNMESH_LIVE_SNOWFLAKE_ACCOUNT: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_ACCOUNT }}
+          VYNMESH_LIVE_SNOWFLAKE_USERNAME: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_USERNAME }}
+          VYNMESH_LIVE_SNOWFLAKE_PASSWORD: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_PASSWORD }}
+          VYNMESH_LIVE_SNOWFLAKE_WAREHOUSE: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_WAREHOUSE }}
+          VYNMESH_LIVE_SNOWFLAKE_DATABASE: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_DATABASE }}
+          VYNMESH_LIVE_SNOWFLAKE_SCHEMA: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_SCHEMA }}
+          VYNMESH_LIVE_SNOWFLAKE_ROLE: ${{ secrets.VYNMESH_LIVE_SNOWFLAKE_ROLE }}
+          VYNMESH_LIVE_MS_TENANT_ID: ${{ secrets.VYNMESH_LIVE_MS_TENANT_ID }}
+          VYNMESH_LIVE_MS_CLIENT_ID: ${{ secrets.VYNMESH_LIVE_MS_CLIENT_ID }}
+          VYNMESH_LIVE_MS_CLIENT_SECRET: ${{ secrets.VYNMESH_LIVE_MS_CLIENT_SECRET }}
+          VYNMESH_LIVE_MS_SITE: ${{ secrets.VYNMESH_LIVE_MS_SITE }}
+          VYNMESH_LIVE_MS_FOLDER_ID: ${{ secrets.VYNMESH_LIVE_MS_FOLDER_ID }}
+          VYNMESH_LIVE_MS_ONEDRIVE_DRIVE_ID: ${{ secrets.VYNMESH_LIVE_MS_ONEDRIVE_DRIVE_ID }}
+
+  publish:
+    name: Publish multi-arch image to GHCR
+    # Opt in by setting the repository variable PUBLISH_IMAGE=true.
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_IMAGE == 'true'
+    needs: [docker, helm, live-services]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+          build-args: VYNMESH_BUILD_COMMIT=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=docker-amd64
+            type=gha,scope=docker-arm64

@@ -6,6 +6,7 @@ import { AI_PROVIDERS } from "@/lib/ai-providers";
 import UpdaterPanel from "./UpdaterPanel";
 import AuditLogPanel from "./AuditLogPanel";
 import AiUsagePanel from "./AiUsagePanel";
+import ApiTokensPanel from "./ApiTokensPanel";
 
 type Settings = { aiProvider: string; aiEndpoint: string; aiModel: string; aiSecretConfigured: boolean; aiEmbeddingModel: string; retentionDays: number };
 
@@ -14,6 +15,7 @@ const TABS = [
   { id: "workspace", label: "Workspace", saves: true },
   { id: "security", label: "Security", saves: false },
   { id: "audit", label: "Audit log", saves: false },
+  { id: "tokens", label: "API tokens", saves: false },
   { id: "about", label: "About", saves: false },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
@@ -68,9 +70,10 @@ export default function SettingsPanel() {
       <label>API key<div className="secret-input"><input type={showKey ? "text" : "password"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={settings.aiSecretConfigured ? "Key saved. Enter a new key to replace it." : "Enter provider API key"} /><button type="button" onClick={() => setShowKey(!showKey)}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label>
       <div className="settings-actions"><button className="btn-secondary" onClick={() => void test()} disabled={testing || !apiKey}>{testing ? <Loader2 size={14} className="spin" /> : <CheckCircle size={14} />} Test</button>{testResult && <span className={testResult.ok ? "test-ok" : "test-fail"}>{testResult.ok ? <CheckCircle size={14} /> : <XCircle size={14} />} {testResult.message}</span>}</div>
           </div><AiUsagePanel revision={usageRevision} /></>}
-          {tab === "workspace" && <div className="settings-card"><div className="settings-card-heading"><div><h4>Workspace</h4><p>Basic data lifecycle behavior for this workspace.</p></div></div><label>Keep audit and catalog data for (days)<input type="number" min="1" max="3650" value={settings.retentionDays} onChange={(event) => update("retentionDays", Number(event.target.value))} /></label></div>}
+          {tab === "workspace" && <div className="settings-card"><div className="settings-card-heading"><div><h4>Workspace</h4><p>Basic data lifecycle behavior for this workspace.</p></div></div><label>Keep audit and catalog data for (days)<input type="number" min="1" max="3650" value={settings.retentionDays} onChange={(event) => update("retentionDays", Number(event.target.value))} /></label><p className="muted">Answer retention, per-source purge rules and legal hold are enforced from the <a href="/policies">Policies</a> page.</p></div>}
           {tab === "security" && <div className="settings-card security-card"><div className="settings-card-heading"><div><h4>Security status</h4><p>Current protections applied to this workspace.</p></div></div><p><ShieldCheck size={16} /> PII redaction is enabled for ingested records.</p><p><ShieldCheck size={16} /> Connector credentials are encrypted at rest.</p><p><ShieldCheck size={16} /> Workspace settings require an administrator role.</p></div>}
           {tab === "audit" && <AuditLogPanel />}
+          {tab === "tokens" && <ApiTokensPanel />}
     {tab === "about" && <UpdaterPanel />}
     </div>
   </section>;

@@ -177,6 +177,68 @@ export const MIGRATIONS: Migration[] = [
       addColumn(database, "catalog_records", "allowed_principals", "text");
     },
   },
+  {
+    version: 4, name: "policies-api-collections", up(database) {
+      addColumn(database, "sources", "owner", "text not null default ''");
+      addColumn(database, "sources", "ai_policy", "text not null default 'allow'");
+      addColumn(database, "sources", "retention_days", "integer not null default 0");
+      addColumn(database, "sources", "legal_hold", "integer not null default 0");
+      addColumn(database, "workspace_settings", "answer_retention_days", "integer not null default 0");
+      addColumn(database, "workspace_settings", "legal_hold", "integer not null default 0");
+      addColumn(database, "workspace_settings", "siem_webhook_url", "text not null default ''");
+      addColumn(database, "workspace_settings", "siem_webhook_secret", "text");
+      addColumn(database, "workspace_settings", "siem_syslog", "text not null default ''");
+      addColumn(database, "workspace_settings", "siem_cursor", "integer not null default 0");
+      addColumn(database, "workspace_settings", "siem_last_error", "text");
+      addColumn(database, "workspace_settings", "siem_last_sent_at", "text");
+      database.exec(`
+create table if not exists ai_traces (
+  id integer primary key autoincrement,
+  workspace_id text not null,
+  user_id text,
+  investigation_id text,
+  purpose text not null,
+  provider text not null,
+  model text not null,
+  prompt_version text not null,
+  evidence_ids text not null default '[]',
+  masking text not null default '{}',
+  status text not null,
+  latency_ms integer,
+  error text,
+  created_at text not null default (datetime('now'))
+);
+create index if not exists ai_traces_investigation on ai_traces (investigation_id);
+create index if not exists ai_traces_workspace_time on ai_traces (workspace_id, created_at);
+create table if not exists rate_limits (key text primary key, count integer not null, reset_at integer not null);
+create table if not exists collections (
+  id text primary key,
+  workspace_id text not null,
+  name text not null,
+  description text not null default '',
+  created_by text,
+  created_at text not null default (datetime('now')),
+  unique (workspace_id, name)
+);
+create table if not exists collection_sources (
+  collection_id text not null references collections(id) on delete cascade,
+  source_id text not null,
+  primary key (collection_id, source_id)
+);
+create table if not exists api_tokens (
+  id text primary key,
+  workspace_id text not null,
+  user_id text not null,
+  name text not null,
+  token_hash text not null unique,
+  prefix text not null,
+  created_at text not null default (datetime('now')),
+  last_used_at text,
+  expires_at text,
+  revoked_at text
+);`);
+    },
+  },
 ];
 
 export function appliedMigrations(database: ColumnDb) {

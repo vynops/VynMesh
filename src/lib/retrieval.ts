@@ -3,7 +3,7 @@ import { decodeVector, dot } from "./embeddings.ts";
 import { recordAclClause } from "./governance.ts";
 
 export type RetrievalFilters = { sourceIds?: string[]; domains?: string[]; /** UTC "YYYY-MM-DD HH:MM:SS" lower bound on when the record last changed. */ updatedAfter?: string; /** Record-ACL principals the caller matches; undefined skips record ACLs. */ principals?: string[] };
-export type RetrievedChunk = { chunkId: string; recordId: string; sourceId: string; sourceName: string; title: string; domain: "structured" | "semi-structured" | "unstructured"; location: string; text: string; score: number; relevance: number; coverage: number; cosine?: number };
+export type RetrievedChunk = { chunkId: string; recordId: string; sourceId: string; sourceName: string; title: string; domain: "structured" | "semi-structured" | "unstructured"; location: string; text: string; score: number; relevance: number; coverage: number; cosine?: number; updatedAt?: string };
 export type RetrievalOptions = { workspaceId: string; question: string; queryVector?: Float32Array; embeddingModel?: string; limit?: number; perRecord?: number; filters?: RetrievalFilters };
 
 const RRF_K = 60;
@@ -22,7 +22,7 @@ export function hybridSearch(db: Database.Database, options: RetrievalOptions): 
   const limit = options.limit ?? 6;
   const perRecord = options.perRecord ?? 2;
   const { clause, params } = filterClause(options);
-  type Row = { id: string; record_id: string; source_id: string; source_name: string; title: string; domain: RetrievedChunk["domain"]; location: string; text: string };
+  type Row = { id: string; record_id: string; source_id: string; source_name: string; title: string; domain: RetrievedChunk["domain"]; location: string; text: string; updated_at: string };
   const candidates = new Map<string, Row & { rrf: number; cosine?: number }>();
   const add = (row: Row, rank: number, cosine?: number) => {
     const current = candidates.get(row.id) ?? { ...row, rrf: 0 };
@@ -30,7 +30,7 @@ export function hybridSearch(db: Database.Database, options: RetrievalOptions): 
     if (cosine !== undefined) current.cosine = cosine;
     candidates.set(row.id, current);
   };
-  const columns = "c.id, c.record_id, c.source_id, r.source_name, r.title, r.domain, c.location, c.text";
+  const columns = "c.id, c.record_id, c.source_id, r.source_name, r.title, r.domain, c.location, c.text, r.updated_at";
 
   if (terms.length > 0) {
     const match = terms.map((term) => `"${term.replace(/"/g, "")}"`).join(" OR ");
@@ -62,7 +62,7 @@ export function hybridSearch(db: Database.Database, options: RetrievalOptions): 
     const count = perRecordCount.get(item.record_id) ?? 0;
     if (count >= perRecord) continue;
     perRecordCount.set(item.record_id, count + 1);
-    results.push({ chunkId: item.id, recordId: item.record_id, sourceId: item.source_id, sourceName: item.source_name, title: item.title, domain: item.domain, location: item.location, text: item.text, score: Number(item.score.toFixed(4)), relevance: item.relevance, coverage: Number(item.coverage.toFixed(3)), cosine: item.cosine === undefined ? undefined : Number(item.cosine.toFixed(4)) });
+    results.push({ chunkId: item.id, recordId: item.record_id, sourceId: item.source_id, sourceName: item.source_name, title: item.title, domain: item.domain, location: item.location, text: item.text, score: Number(item.score.toFixed(4)), relevance: item.relevance, coverage: Number(item.coverage.toFixed(3)), cosine: item.cosine === undefined ? undefined : Number(item.cosine.toFixed(4)), updatedAt: item.updated_at });
     if (results.length >= limit) break;
   }
   return results;

@@ -87,6 +87,28 @@ export function computeConfidence(input: { strength: number; citedCount: number;
 
 function truncate(text: string, length: number) { return text.length > length ? `${text.slice(0, length - 1)}…` : text; }
 
+export type ConfidenceFactor = { name: "coverage" | "citations" | "agreement" | "freshness"; score: number; note: string };
+export type ConfidenceExplanation = { score: number; level: "high" | "medium" | "low"; factors: ConfidenceFactor[] };
+
+/** Confidence with the reasons behind it: evidence coverage, citation use, agreement between sources, and data freshness. */
+export function explainConfidence(input: Parameters<typeof computeConfidence>[0] & { conflicts?: number; evidenceAgesDays?: number[] }): ConfidenceExplanation {
+  const base = computeConfidence(input);
+  const conflicts = input.conflicts ?? 0;
+  const ages = (input.evidenceAgesDays ?? []).filter((age) => Number.isFinite(age) && age >= 0).sort((a, b) => a - b);
+  const medianAge = ages.length ? ages[Math.floor(ages.length / 2)] : undefined;
+  const agreement = conflicts === 0 ? 1 : Math.max(0.5, 1 - 0.2 * conflicts);
+  const freshness = medianAge === undefined ? 1 : medianAge <= 30 ? 1 : medianAge <= 180 ? 0.95 : medianAge <= 365 ? 0.9 : 0.8;
+  const citationScore = input.evidenceCount === 0 ? 0 : Math.min(1, input.citedCount / Math.min(3, input.evidenceCount));
+  const score = input.declined ? base : Math.max(5, Math.round(base * agreement * freshness));
+  const factors: ConfidenceFactor[] = [
+    { name: "coverage", score: Math.round(100 * Math.min(1, input.strength)), note: input.evidenceCount === 0 ? "No matching evidence was found." : `Best evidence matched ${Math.round(100 * Math.min(1, input.strength))}% of the question.` },
+    { name: "citations", score: Math.round(100 * citationScore), note: input.declined ? "No answer was given." : `${input.citedCount} of ${input.evidenceCount} evidence item(s) cited${input.invalidCitations ? `; ${input.invalidCitations} invalid citation(s) removed` : ""}.` },
+    { name: "agreement", score: Math.round(100 * agreement), note: conflicts === 0 ? "Sources do not contradict each other." : `${conflicts} disagreement(s) between sources lowered confidence.` },
+    { name: "freshness", score: Math.round(100 * freshness), note: medianAge === undefined ? "Evidence age unknown." : `Typical evidence was last updated ${Math.round(medianAge)} day(s) ago.` },
+  ];
+  return { score, level: score >= 75 ? "high" : score >= 45 ? "medium" : "low", factors };
+}
+
 const ID_FIELD = /^(id|[\p{L}\p{N}_ ]*(_id| id|number|_no|key|code))$/iu;
 
 function fieldPairs(text: string) {

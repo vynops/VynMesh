@@ -220,3 +220,17 @@ button { cursor: pointer; }
 .field-chip.masked { border-color: #2f5e8a; color: #7fb6ea; }
 .reveal-btn { justify-self: start; align-self: flex-start; margin-top: 4px; font-size: 11px; padding: 3px 8px; }
 .revealed-text { white-space: pre-wrap; border-left: 2px solid #8a6a1c; padding-left: 8px; margin-top: 4px; }
+
+.confidence-factors { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.confidence-factors summary { cursor: pointer; }
+.confidence-factors ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.confidence-factors li span { display: block; font-size: 11px; }
+.policy-heading { margin: 22px 0 8px; font-size: 15px; }
+.policy-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.policy-row label { display: grid; gap: 4px; font-size: 12px; min-width: 160px; }
+.policy-check { display: flex !important; align-items: center; gap: 6px; font-size: 12px; }
+.token-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+.token-created { display: grid; gap: 6px; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.token-created code { word-break: break-all; font-size: 12px; }
+.token-created button { justify-self: start; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

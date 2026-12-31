@@ -98,6 +98,23 @@ Scope of this implementation round: Phase A hardening and Phase B RAG **on the e
 | **Partly done** | D-1 ACL sync: SharePoint/OneDrive item permissions and an S3 tag-based ACL are copied onto records and enforced for viewers/analysts; groups are not expanded and nothing is live-tested. B-2 OCR: images via tesseract.js behind `VYNMESH_OCR=1`; scanned PDFs not covered. Docker/Helm: files written and YAML-checked, but no image has been built and the chart has not been rendered or installed |
 | **Not done** | PostgreSQL + pgvector (A-12, B-4/B-5): the data layer uses synchronous better-sqlite3 throughout; moving it is a dedicated project that needs a Postgres test environment. Penetration test: needs an independent tester against a deployed instance; only a code review was done. Phase F. Live tests of S3, SharePoint/OneDrive, Snowflake, and the S3 lake |
 
+### Round 4 (2026-12-31)
+
+100 automated tests pass (89 + 11 new, including the release gate). Typecheck, lint, production build, and a live smoke test pass. The smoke test covered REST v1 and MCP with a Bearer token, 401 without a token, 403 for a foreign Origin, 202 for MCP notifications, and confirmed that tokens are refused on admin UI routes. Migration v4.
+
+| Status | Items |
+|---|---|
+| **Done** | **C-9:** each answer shows a confidence level with a "Why this confidence?" breakdown of four factors (coverage, citations, source agreement, freshness). **C-11:** release gate (`npm run eval`; thresholds in `tests/fixtures/eval-thresholds.json`) covering retrieval recall@3 (keyword, hybrid, semantic), decline accuracy, SQL-guard accuracy, and routing accuracy; `EVAL_REPORT` writes a JSON report; new CI workflow `.github/workflows/ci.yml`; `npm test` (run by the release workflow) includes the gate. **D-8:** every AI call is traced with provider, model, prompt version, evidence ids, masking applied, latency, and status, and linked to the saved answer; the last 25 calls appear on the Policies screen. **D-9:** answer retention in days, record retention per source (purges soft-removed records that no answer cites), and legal hold per workspace and per source; runs hourly in the worker or on demand, and is audited. **D-10:** Policies screen (`/policies`, admins): owner, AI use per source (`allow` / `extractive-only`, which means the model never sees that source's text and no SQL is generated), retention, legal hold, collections, SIEM, and recent AI calls. **D-11:** audit events stream to an HMAC-signed webhook and/or syslog (RFC 5424 over UDP/TCP) with a delivery cursor, so failures retry without loss. **A-19:** the rate limiter uses the shared database, so every instance enforces one limit. **A-18:** connector SDK (`src/lib/connector-sdk.ts`) with a registry, declared settings, and validation; all 10 built-in kinds use it. **B-8:** type, owner, and collection filters in Ask, Search, REST, and MCP. **F-2:** Search screen (`/search`): governed hybrid search with no AI answer. **F-3:** collections (named source sets, managed by admins, filtered by what each user can see). **F-7:** REST API v1 with personal API tokens (stored hashed, follow the user's current role, can expire and be revoked); see [API.md](API.md). **F-8:** MCP server at `/api/mcp` (Streamable HTTP, tools `search`, `list_sources`, `get_catalog`, and `ask` for analysts and above) |
+| **Notes** | Retention does not prune raw lake snapshots; use storage lifecycle rules for those. MCP uses JSON responses only (no SSE streaming) and API tokens only (no OAuth). Rate limiting still falls back to per-process memory if the database is unavailable |
+
+### Round 5: infrastructure verification (2026-12-31)
+
+| Status | Items |
+|---|---|
+| **Done (runs in CI)** | **A-1/A-2:** `.github/workflows/integration.yml`. The Docker image is built and smoke-tested on amd64 (lake in MinIO) and arm64; the Helm chart is linted, installed on kind, upgraded, and uninstalled with the data volume kept; PostgreSQL (with pgvector) and MinIO live tests (**A-4**, **A-6**). `scripts/smoke-test.mjs` checks a running install end to end and passed locally against a fresh install and after a restart. **A-5/A-7:** Snowflake and SharePoint/OneDrive live tests, which run once the test-account secrets are added (see [TESTING.md](TESTING.md)). Optional multi-arch image publishing to GHCR on tags. Fix: Snowflake ingestion now applies the configured role |
+| **Waiting on you** | Push from the server so the workflows run; create the Snowflake trial and Microsoft 365 test tenant and add the secrets listed in TESTING.md |
+| **Next (decide after CI is green)** | A-12/B-4: PostgreSQL + pgvector as the app's own database |
+
 ---
 
 ## Phase 0 — Set up, validate, and decide (2 weeks, in parallel with Phase A)

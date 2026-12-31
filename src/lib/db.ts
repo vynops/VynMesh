@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { hashPassword } from "@/lib/passwords";
+import { setRateLimitStore, sqliteRateLimitStore } from "@/lib/rate-limit";
 import { AI_USAGE_SCHEMA } from "./ai-usage";
 import { migrateTeamMembershipBlocks } from "./team-access";
 import { seedWorkspaceOwner } from "./workspace-seed";
@@ -24,6 +25,7 @@ export function getDb() {
   db.exec(AI_USAGE_SCHEMA);
   migrateExistingDatabase(db);
   seedWorkspace(db);
+  setRateLimitStore(sqliteRateLimitStore(db));
   return db;
 }
 

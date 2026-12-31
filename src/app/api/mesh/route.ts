@@ -8,13 +8,14 @@ import { RevealError, revealMaskedRecord } from "@/lib/unmask";
 import { SESSION_COOKIE, createSessionToken, sessionCookieOptions } from "@/lib/session-token";
 import { sourcesRoot } from "@/lib/connectors";
 import { ingestSource, testConnectorConfiguration, testSourceConnection } from "@/lib/ingestion";
-import { addSource, createInvestigation, deleteSource, getMeshState, setSourceSchedule, updateSource } from "@/lib/mesh-store";
-import { answerQuestion } from "@/lib/model";
+import { addSource, deleteSource, getMeshState, setSourceSchedule, updateSource } from "@/lib/mesh-store";
+import { AskError, askAndRecord } from "@/lib/ask";
 import { enqueueJob } from "@/lib/sync-jobs";
 import { kickWorker, workerStatus } from "@/lib/worker";
 import { ensureSampleSources } from "@/lib/sample-data";
 import { checkRateLimit, clientKey } from "@/lib/rate-limit";
 import type { ConnectorKind } from "@/lib/connector-adapters";
+import { getConnector } from "@/lib/connector-sdk";
 
 export const runtime = "nodejs";
 
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
   if (!checkRateLimit(`mesh:${clientKey(request)}`, 60, 60_000)) return NextResponse.json({ error: "Too many requests. Please wait a moment." }, { status: 429 });
   let session: Session;
   try { session = (await getSession()).session; } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Authentication required." }, { status: 401 }); }
-  const body = await request.json() as { action?: string; name?: string; kind?: ConnectorKind; question?: string; sourceId?: string; locator?: string; config?: Record<string, string> | string; syncIntervalMinutes?: number; sourceIds?: string[]; sinceDays?: number; accessRole?: string; maskedColumns?: string[] | string; unmaskRole?: string; description?: string; recordId?: string; reason?: string };
+  const body = await request.json() as { action?: string; name?: string; kind?: ConnectorKind; question?: string; sourceId?: string; locator?: string; config?: Record<string, string> | string; syncIntervalMinutes?: number; sourceIds?: string[]; sinceDays?: number; domains?: string[] | string; owner?: string; collectionId?: string; accessRole?: string; maskedColumns?: string[] | string; unmaskRole?: string; description?: string; recordId?: string; reason?: string };
   const governance = { accessRole: body.accessRole === undefined ? undefined : normalizeAccessRole(body.accessRole), maskedColumns: body.maskedColumns === undefined ? undefined : parseMaskedColumns(body.maskedColumns), unmaskRole: body.unmaskRole === undefined ? undefined : normalizeUnmaskRole(body.unmaskRole) };
   if (governance.accessRole && !canAccessSource(session.role, governance.accessRole)) return NextResponse.json({ error: "You cannot restrict a source above your own role." }, { status: 403 });
   if (typeof body.sourceId === "string" && body.sourceId.trim()) {
@@ -45,10 +46,10 @@ export async function POST(request: Request) {
   if (body.action === "add-source") {
     if (!canManageSources(session.role)) return NextResponse.json({ error: "Source management requires an administrator role." }, { status: 403 });
     if (!body.name?.trim()) return NextResponse.json({ error: "Name is required." }, { status: 400 });
-    const supportedKinds: ConnectorKind[] = ["file", "sqlite", "json", "document", "postgres", "s3", "rest", "sharepoint", "onedrive", "snowflake"];
-    const kind = body.kind && supportedKinds.includes(body.kind) ? body.kind : "json";
+    const kind: ConnectorKind = body.kind && getConnector(body.kind) ? body.kind : "json";
     const config = typeof body.config === "string" ? parseConfig(body.config) : body.config;
-    if (["postgres", "s3", "rest", "sharepoint", "onedrive", "snowflake"].includes(kind) && !config) return NextResponse.json({ error: `${kind} source configuration is required.` }, { status: 400 });
+    const connector = getConnector(kind);
+    if ((connector?.requiredConfig.length || connector?.optionalConfig?.length) && !config) return NextResponse.json({ error: `${kind} source configuration is required.` }, { status: 400 });
     const slug = body.name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || `source-${Date.now()}`;
     const locator = body.locator ?? (["json", "document"].includes(kind) ? provisionCustomSource(kind as "json" | "document", slug) : "");
     await addSource(session.workspaceId, session.userId, { name: body.name.trim(), kind, locator, secretConfig: config, syncIntervalMinutes: body.syncIntervalMinutes, ...governance });
@@ -106,8 +107,7 @@ export async function POST(request: Request) {
   if (body.action === "update-source") {
     if (!canManageSources(session.role)) return NextResponse.json({ error: "Source editing requires an administrator role." }, { status: 403 });
     if (!body.sourceId?.trim() || !body.name?.trim() || !body.kind) return NextResponse.json({ error: "Source id, name, and kind are required." }, { status: 400 });
-    const supportedKinds: ConnectorKind[] = ["file", "sqlite", "json", "document", "postgres", "s3", "rest", "sharepoint", "onedrive", "snowflake"];
-    if (!supportedKinds.includes(body.kind)) return NextResponse.json({ error: "Unsupported source type." }, { status: 400 });
+    if (!getConnector(body.kind)) return NextResponse.json({ error: "Unsupported source type." }, { status: 400 });
     const config = typeof body.config === "string" ? parseConfig(body.config) : body.config;
     updateSource(session.workspaceId, session.userId, body.sourceId.trim(), { name: body.name.trim(), kind: body.kind, locator: body.locator, secretConfig: config, syncIntervalMinutes: body.syncIntervalMinutes, ...governance });
     return NextResponse.json(await getMeshState(session.workspaceId, session.role, session.email));
@@ -122,14 +122,8 @@ export async function POST(request: Request) {
 
   if (body.action === "investigate") {
     if (!canWrite(session.role)) return NextResponse.json({ error: "Investigation requires workspace access." }, { status: 403 });
-    if (!body.question?.trim()) return NextResponse.json({ error: "A question is required." }, { status: 400 });
-    const question = body.question.trim();
-    if (question.length > 2000) return NextResponse.json({ error: "Questions are limited to 2000 characters." }, { status: 400 });
-    const sourceIds = Array.isArray(body.sourceIds) ? body.sourceIds.filter((id) => typeof id === "string" && id.trim()).slice(0, 50) : undefined;
-    const sinceDays = Number(body.sinceDays);
-    const updatedAfter = Number.isFinite(sinceDays) && sinceDays > 0 ? new Date(Date.now() - Math.min(sinceDays, 3650) * 86_400_000).toISOString().slice(0, 19).replace("T", " ") : undefined;
-    const grounded = await answerQuestion(session.workspaceId, question, { sourceIds: sourceIds?.length ? sourceIds : undefined, updatedAfter }, session.role, session.email);
-    await createInvestigation(session.workspaceId, session.userId, question, grounded.evidence, grounded.answer, grounded.model, grounded.confidence, { declined: grounded.declined, retrieval: grounded.retrieval, warnings: grounded.warnings, sql: grounded.sql });
+    try { await askAndRecord(session, body.question, { sourceIds: body.sourceIds, sinceDays: body.sinceDays, domains: body.domains, owner: body.owner, collectionId: body.collectionId }); }
+    catch (error) { if (error instanceof AskError) return NextResponse.json({ error: error.message }, { status: 400 }); throw error; }
     return NextResponse.json(await getMeshState(session.workspaceId, session.role, session.email));
   }
 

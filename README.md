@@ -67,7 +67,10 @@ The current implementation is a **single-node application** built with Next.js, 
 | **External sources** | Configure connector details, test connections, ingest data, and manage sources |
 | **Background sync** | Durable sync-job queue with retries, per-source schedules (15 min to daily), live job status, and incremental change detection (unchanged records are skipped, missing records are soft-deleted) |
 | **Searchable catalog** | Records are chunked and indexed (BM25 full-text plus optional embeddings) with source lineage |
-| **Ask AI** | Hybrid retrieval (keyword + semantic), answers with validated numbered citations, confidence, and an explicit "not enough evidence" decline instead of guessing |
+| **Ask AI** | Hybrid retrieval (keyword + semantic), answers with validated numbered citations, an explained confidence level, and an explicit "not enough evidence" decline instead of guessing; filter by source, type, owner, collection, and date |
+| **Search** | Governed keyword + semantic search with no AI answer, using the same filters |
+| **Policies** | Per-source owner, AI use (allow / extractive-only), retention, legal hold, collections, SIEM export (signed webhook / syslog), and an AI call trace |
+| **API and MCP** | REST API (`/api/v1`) and an MCP server (`/api/mcp`) with personal API tokens, enforcing the same permissions as the app ([docs/API.md](docs/API.md)) |
 | **Data handling** | Local raw/curated storage and PII masking for searchable content and answer evidence |
 | **Team management** | Owner, admin, analyst, and viewer roles; block/unblock non-admin workspace memberships |
 | **Account bootstrap** | Initial local accounts with mandatory password change before application access |
@@ -357,7 +360,7 @@ data/          Runtime storage (not committed)
 
 **Implemented:** Single-node background sync jobs with schedules and incremental change detection, hardened connectors, rich document parsing, chunked hybrid retrieval with grounded/cited answers, guarded text-to-SQL for SQLite/PostgreSQL sources, per-source access levels and column masking, conflict warnings, audit export, signed session cookies, versioned migrations, a pluggable lake storage interface (local driver), local storage, evidence-backed investigations, optional model calls, workspace role checks, team blocking, initial-password rotation, workspace audit history, and signed release verification with disabled-by-default installation.
 
-**Not a completed enterprise platform:** The updater has not passed isolated Ubuntu/PM2 installation, failure, and rollback acceptance testing; production update installation is therefore not configured or enabled. Distributed workers (the sync worker is in-process and single-node), a shared rate-limit store, a multi-node database, an approximate-nearest-neighbour vector index (vectors are scanned in SQLite, suitable for roughly 100k chunks), group expansion for synced item permissions, OCR for scanned PDFs, PostgreSQL/pgvector storage, Iceberg/Parquet lakehouse storage, live-tested S3/SharePoint/Snowflake connectors, a penetration test, and independently certified compliance remain outside the current baseline. See [docs/ACTION_PLAN.md](docs/ACTION_PLAN.md) for status by phase.
+**Not a completed enterprise platform:** The updater has not passed isolated Ubuntu/PM2 installation, failure, and rollback acceptance testing; production update installation is therefore not configured or enabled. Distributed workers (the sync worker is in-process and single-node), a multi-node database, an approximate-nearest-neighbour vector index (vectors are scanned in SQLite, suitable for roughly 100k chunks), group expansion for synced item permissions, OCR for scanned PDFs, PostgreSQL/pgvector storage, Iceberg/Parquet lakehouse storage, live-tested S3/SharePoint/Snowflake connectors, a penetration test, and independently certified compliance remain outside the current baseline. See [docs/ACTION_PLAN.md](docs/ACTION_PLAN.md) for status by phase.
 
 The product roadmap follows five phases:
 
@@ -373,6 +376,9 @@ Architecture goals are not claims that every phase is complete. Validate connect
 
 - [Architecture and phase acceptance criteria](docs/ARCHITECTURE.md)
 - [Operational background and recovery model](docs/OPERATIONS.md)
+- [REST API, MCP server, and SIEM export](docs/API.md)
+- [Writing a connector](docs/CONNECTORS.md)
+- [Testing: CI, packaging checks, and live connector tests](docs/TESTING.md)
 - [Production readiness and remaining infrastructure requirements](docs/PRODUCTION_READINESS.md)
 
 The architecture document includes target-state design; operational notes describe the foundational implementation. Use the current setup commands and runtime details above for installation.

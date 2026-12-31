@@ -3,6 +3,8 @@ import { backfillChunks } from "@/lib/catalog-writer";
 import { ConnectorError } from "@/lib/connector-limits";
 import { embedPendingChunks, providerEmbedder } from "@/lib/embeddings";
 import { ingestSource } from "@/lib/ingestion";
+import { applyRetention } from "@/lib/retention";
+import { forwardAuditEvents } from "@/lib/siem";
 import { getEmbeddingRuntime } from "@/lib/settings-store";
 import { claimNextJob, completeJob, enqueueDueSchedules, enqueueJob, failJob, pruneJobs, recoverInterruptedJobs, type SyncJob } from "@/lib/sync-jobs";
 
@@ -37,11 +39,28 @@ async function tick() {
   try {
     const db = getDb();
     enqueueDueSchedules(db);
+    await runMaintenance(db);
     for (let job = claimNextJob(db); job; job = claimNextJob(db)) await runJob(job);
   } catch (error) {
     state.lastError = error instanceof Error ? error.message : String(error);
   } finally {
     state.busy = false;
+  }
+}
+
+const RETENTION_EVERY_MS = 60 * 60_000;
+const SIEM_EVERY_MS = 10_000;
+const maintenance = { retentionAt: 0, siemAt: 0 };
+
+async function runMaintenance(db: ReturnType<typeof getDb>) {
+  const now = Date.now();
+  if (now - maintenance.retentionAt >= RETENTION_EVERY_MS) {
+    maintenance.retentionAt = now;
+    try { applyRetention(db); } catch (error) { state.lastError = `Retention: ${error instanceof Error ? error.message : String(error)}`; }
+  }
+  if (now - maintenance.siemAt >= SIEM_EVERY_MS) {
+    maintenance.siemAt = now;
+    try { await forwardAuditEvents(db); } catch (error) { state.lastError = `Audit export: ${error instanceof Error ? error.message : String(error)}`; }
   }
 }
 

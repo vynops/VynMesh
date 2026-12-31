@@ -187,7 +187,7 @@ export async function readMicrosoftSource(config: ConnectorConfig, provider: "sh
 export async function readSnowflakeSource(config: ConnectorConfig): Promise<IngestedRecord[]> {
   if (!config.account || !config.username || !config.password || !config.query) throw new ConnectorError("Snowflake source requires account, username, password, and query.", false);
   const sqlText = limitedQuery(config.query);
-  const connection = snowflake.createConnection({ account: config.account, username: config.username, password: config.password, warehouse: config.warehouse, database: config.database, schema: config.schema, timeout: CONNECTOR_LIMITS.requestTimeoutMs });
+  const connection = snowflake.createConnection({ account: config.account, username: config.username, password: config.password, warehouse: config.warehouse, database: config.database, schema: config.schema, role: config.role, timeout: CONNECTOR_LIMITS.requestTimeoutMs });
   await new Promise<void>((resolve, reject) => connection.connect((error) => error ? reject(new ConnectorError(`Snowflake connection failed: ${error.message}`)) : resolve()));
   const run = (text: string) => new Promise<Record<string, unknown>[]>((resolve, reject) => connection.execute({ sqlText: text, complete: (error, _statement, rows) => error ? reject(new ConnectorError(`Snowflake query failed: ${error.message}`, false)) : resolve((rows ?? []) as Record<string, unknown>[]) }));
   try {

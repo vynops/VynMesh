@@ -2,14 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen, Database, LogOut, Layers, MessageCircle, Network, Plus, RefreshCw, Search, Settings, Users, X } from "lucide-react";
+import { BookOpen, Database, FileSearch, LogOut, Layers, MessageCircle, Network, Plus, RefreshCw, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import type { Investigation, MeshState, Source } from "@/lib/mesh-store";
 import type { ConnectorKind } from "@/lib/connector-adapters";
 import SettingsPanel from "@/app/settings/SettingsPanel";
 import TeamPanel from "@/app/team/TeamPanel";
 import CatalogPanel from "@/app/catalog/CatalogPanel";
+import SearchPanel from "@/app/search/SearchPanel";
+import PoliciesPanel from "@/app/policies/PoliciesPanel";
+import ScopeFilters, { emptyScope, scopePayload, type Scope } from "@/app/ScopeFilters";
 
-type Page = "Dashboard" | "Data Sources" | "Catalog" | "Ask AI" | "Settings" | "Team";
+type Page = "Dashboard" | "Data Sources" | "Catalog" | "Search" | "Ask AI" | "Policies" | "Settings" | "Team";
+const pageRoutes: Record<Page, string> = { Dashboard: "/", "Data Sources": "/sources", Catalog: "/catalog", Search: "/search", "Ask AI": "/ask", Policies: "/policies", Settings: "/settings", Team: "/team" };
 type SourceMode = "choose" | "connect";
 type SourceForm = { name: string; kind: ConnectorKind; locator: string; configText: string; syncIntervalMinutes: number; accessRole: Source["accessRole"]; maskedColumnsText: string; unmaskRole: Source["unmaskRole"] };
 type CurrentUser = { userId: string; email: string; name: string; role: string };
@@ -19,7 +23,7 @@ const statusLabels: Record<Source["status"], string> = { connected: "Connected",
 const scheduleOptions = [{ value: 0, label: "Manual sync" }, { value: 15, label: "Every 15 min" }, { value: 60, label: "Hourly" }, { value: 360, label: "Every 6 hours" }, { value: 1440, label: "Daily" }];
 const accessLabels: Record<Source["accessRole"], string> = { viewer: "Everyone in the workspace", analyst: "Analysts and above", admin: "Admins and owners", owner: "Owners only" };
 const unmaskLabels: Record<Source["unmaskRole"], string> = { none: "Nobody (always masked)", ...accessLabels };
-const sinceOptions = [{ value: 0, label: "Any time" }, { value: 1, label: "Last 24 hours" }, { value: 7, label: "Last 7 days" }, { value: 30, label: "Last 30 days" }, { value: 365, label: "Last year" }];
+const confidenceLabels: Record<string, string> = { coverage: "Evidence match", citations: "Citations", agreement: "Sources agree", freshness: "Freshness" };
 const uploadAccept = ".json,.csv,.txt,.md,.pdf,.docx,.xlsx,.pptx,.html,.htm,.eml,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp";
 
 export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page }) {
@@ -27,8 +31,7 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
   const [state, setState] = useState<MeshState | null>(null);
   const [page, setPage] = useState<Page>(initialPage);
   const [query, setQuery] = useState("");
-  const [askSourceId, setAskSourceId] = useState("");
-  const [askSinceDays, setAskSinceDays] = useState(0);
+  const [askScope, setAskScope] = useState<Scope>(emptyScope);
   const [sourceForm, setSourceForm] = useState<SourceForm>({ name: "", kind: "postgres", locator: "", configText: "", syncIntervalMinutes: 0, accessRole: "viewer", maskedColumnsText: "", unmaskRole: "none" });
   const [sourceOpen, setSourceOpen] = useState(false);
   const [sourceMode, setSourceMode] = useState<SourceMode>("choose");
@@ -37,6 +40,7 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const isAdmin = currentUser?.role === "owner" || currentUser?.role === "admin";
   const uploadInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -62,8 +66,8 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
   useEffect(() => { if (activeJobs === 0) return; const timer = window.setTimeout(() => { void fetch("/api/mesh", { cache: "no-store" }).then(async (response) => { if (response.ok) setState(await response.json()); }); }, 2500); return () => window.clearTimeout(timer); }, [activeJobs, state]);
   useEffect(() => { const params = new URLSearchParams(window.location.search); const redirectError = params.get("error"); if (!redirectError) return; window.history.replaceState({}, "", window.location.pathname); const timer = window.setTimeout(() => setError(redirectError), 0); return () => window.clearTimeout(timer); }, []);
   async function mutate(action: string, payload: Record<string, unknown> = {}) { const response = await fetch("/api/mesh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...payload }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error ?? "Something went wrong."); setState(result); return result as MeshState; }
-  function navigate(nextPage: Page) { setPage(nextPage); router.push(nextPage === "Dashboard" ? "/" : nextPage === "Data Sources" ? "/sources" : nextPage === "Catalog" ? "/catalog" : nextPage === "Ask AI" ? "/ask" : nextPage === "Settings" ? "/settings" : "/team"); }
-  async function askQuestion(event: React.FormEvent) { event.preventDefault(); if (!query.trim()) return; navigate("Ask AI"); try { await mutate("investigate", { question: query, ...(askSourceId ? { sourceIds: [askSourceId] } : {}), ...(askSinceDays ? { sinceDays: askSinceDays } : {}) }); setQuery(""); } catch (actionError) { setError(actionError instanceof Error ? actionError.message : "Your question could not be answered."); } }
+  function navigate(nextPage: Page) { setPage(nextPage); router.push(pageRoutes[nextPage]); }
+  async function askQuestion(event: React.FormEvent) { event.preventDefault(); if (!query.trim()) return; navigate("Ask AI"); try { await mutate("investigate", { question: query, ...scopePayload(askScope) }); setQuery(""); } catch (actionError) { setError(actionError instanceof Error ? actionError.message : "Your question could not be answered."); } }
   async function saveSource(event: React.FormEvent) { event.preventDefault(); try { const config = sourceForm.configText.trim() ? JSON.parse(sourceForm.configText) as Record<string, string> : undefined; const action = editingSource ? "update-source" : "add-source"; await mutate(action, { ...(editingSource ? { sourceId: editingSource.id } : {}), name: sourceForm.name, kind: sourceForm.kind, ...(sourceForm.locator.trim() ? { locator: sourceForm.locator } : {}), ...(config ? { config: JSON.stringify(config) } : {}), ...(editingSource ? {} : { syncIntervalMinutes: sourceForm.syncIntervalMinutes }), accessRole: sourceForm.accessRole, maskedColumns: sourceForm.maskedColumnsText.split(",").map((column) => column.trim()).filter(Boolean), unmaskRole: sourceForm.unmaskRole }); setSourceForm({ name: "", kind: "postgres", locator: "", configText: "", syncIntervalMinutes: 0, accessRole: "viewer", maskedColumnsText: "", unmaskRole: "none" }); setEditingSource(null); setSourceOpen(false); } catch (actionError) { setError(actionError instanceof Error ? actionError.message : "Could not save that source. Check the connection details."); } }
   async function syncSource(sourceId: string) { try { await mutate("ingest-source", { sourceId }); setSourceMessage("Sync started. Status updates below."); } catch (actionError) { setError(actionError instanceof Error ? actionError.message : "Sync failed."); } }
   async function testSource(sourceId: string) { setSourceMessage("Testing connection…"); try { const response = await fetch("/api/mesh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "test-source", sourceId }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error ?? "Connection test failed."); setSourceMessage(`${result.sourceName} is reachable. ${result.recordsAvailable} records found.`); await loadState(); } catch (testError) { setSourceMessage(testError instanceof Error ? testError.message : "Connection test failed."); await loadState(); } }
@@ -88,6 +92,8 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
       <button className={`nav-btn ${page === "Data Sources" ? "active" : ""}`} onClick={() => navigate("Data Sources")}><Database size={17} /> Data Sources</button>
       <button className={`nav-btn ${page === "Catalog" ? "active" : ""}`} onClick={() => navigate("Catalog")}><BookOpen size={17} /> Catalog</button>
       <button className={`nav-btn ${page === "Ask AI" ? "active" : ""}`} onClick={() => navigate("Ask AI")}><MessageCircle size={17} /> Ask AI{questionCount > 0 && <span className="badge">{questionCount}</span>}</button>
+      <button className={`nav-btn ${page === "Search" ? "active" : ""}`} onClick={() => navigate("Search")}><FileSearch size={17} /> Search</button>
+      {isAdmin && <button className={`nav-btn ${page === "Policies" ? "active" : ""}`} onClick={() => navigate("Policies")}><ShieldCheck size={17} /> Policies</button>}
       <div className="side-nav-bottom"><button className={`nav-btn ${page === "Team" ? "active" : ""}`} onClick={() => navigate("Team")}><Users size={17} /> Team</button><button className={`nav-btn ${page === "Settings" ? "active" : ""}`} onClick={() => navigate("Settings")}><Settings size={17} /> Settings</button><div className="user-footer"><div className="user-avatar">{(currentUser?.name ?? "?").slice(0, 1).toUpperCase()}</div><div><strong>{currentUser?.name ?? "Loading…"}</strong><span>{currentUser?.role ?? ""}</span></div><button className="icon-btn" onClick={() => void signOut()} title="Sign out"><LogOut size={14} /></button></div><div className="suite-label">Part of VynOps Suite</div></div>
     </nav>
     <section className="main">
@@ -96,8 +102,10 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
       <div className="page-body">
         {page === "Dashboard" && <Dashboard state={state} sourceCount={sourceCount} recordCount={recordCount} questionCount={questionCount} query={query} setQuery={setQuery} askQuestion={askQuestion} onAddSource={() => setSourceOpen(true)} />}
         {page === "Data Sources" && <DataSources state={state} onAddSource={() => { setEditingSource(null); setSourceMode("choose"); setSourceForm({ name: "", kind: "postgres", locator: "", configText: "", syncIntervalMinutes: 0, accessRole: "viewer", maskedColumnsText: "", unmaskRole: "none" }); setSourceOpen(true); }} onSync={(sourceId) => void syncSource(sourceId)} onTest={(sourceId) => void testSource(sourceId)} onEdit={editSource} onDelete={(source) => void removeSource(source)} onSchedule={(sourceId, minutes) => void scheduleSource(sourceId, minutes)} message={sourceMessage} />}
-        {page === "Ask AI" && <AskAI state={state} query={query} setQuery={setQuery} askQuestion={askQuestion} askSourceId={askSourceId} setAskSourceId={setAskSourceId} askSinceDays={askSinceDays} setAskSinceDays={setAskSinceDays} />}
-        {page === "Catalog" && <CatalogPanel canEdit={currentUser?.role === "owner" || currentUser?.role === "admin"} />}
+        {page === "Ask AI" && <AskAI state={state} query={query} setQuery={setQuery} askQuestion={askQuestion} scope={askScope} setScope={setAskScope} />}
+        {page === "Search" && <SearchPanel sources={state?.sources ?? []} />}
+        {page === "Policies" && (isAdmin ? <PoliciesPanel /> : <p className="muted">Policies are managed by workspace administrators.</p>)}
+        {page === "Catalog" && <CatalogPanel canEdit={isAdmin} />}
         {page === "Settings" && <SettingsPanel />}
         {page === "Team" && <TeamPanel />}
       </div>
@@ -166,11 +174,11 @@ function DataSources({ state, onAddSource, onSync, onTest, onEdit, onDelete, onS
   </>;
 }
 
-function AskAI({ state, query, setQuery, askQuestion, askSourceId, setAskSourceId, askSinceDays, setAskSinceDays }: { state: MeshState | null; query: string; setQuery: (value: string) => void; askQuestion: (event: React.FormEvent) => void; askSourceId: string; setAskSourceId: (value: string) => void; askSinceDays: number; setAskSinceDays: (value: number) => void }) {
+function AskAI({ state, query, setQuery, askQuestion, scope, setScope }: { state: MeshState | null; query: string; setQuery: (value: string) => void; askQuestion: (event: React.FormEvent) => void; scope: Scope; setScope: (value: Scope) => void }) {
   return <>
     <p className="intro">Ask a question about your data in plain English. VynMesh searches your connected sources and shows where each answer came from.</p>
     <form onSubmit={askQuestion} className="ask-form big"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ask a question about your data" /><button type="submit">Ask</button></form>
-    <div className="ask-filters"><label>Search in<select value={askSourceId} onChange={(event) => setAskSourceId(event.target.value)}><option value="">All sources</option>{(state?.sources ?? []).map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}</select></label><label>Updated<select value={askSinceDays} onChange={(event) => setAskSinceDays(Number(event.target.value))}>{sinceOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label></div>
+    <ScopeFilters sources={state?.sources ?? []} scope={scope} onChange={setScope} />
     {(state?.investigations ?? []).length === 0 ? <p className="muted">No questions asked yet. Try asking one above.</p> : <div className="answer-list">{state?.investigations.map((item) => <AnswerCard key={item.id} item={item} revealable={new Set((state?.sources ?? []).filter((source) => source.canUnmask).map((source) => source.id))} />)}</div>}
   </>;
 }
@@ -189,7 +197,8 @@ function AnswerCard({ item, revealable }: { item: Investigation; revealable: Set
   return <div className={`answer-card${item.declined ? " declined" : ""}`}>
     <strong>{item.question}</strong>
     <p className="answer-text">{item.answer}</p>
-    <span className="answer-meta">Confidence {Math.round(item.confidence)}%{item.retrieval ? ` · ${item.retrieval === "hybrid" ? "semantic + keyword search" : "keyword search"}` : ""}</span>
+    <span className="answer-meta">Confidence {Math.round(item.confidence)}%{item.confidenceDetail ? ` (${item.confidenceDetail.level})` : ""}{item.retrieval ? ` · ${item.retrieval === "hybrid" ? "semantic + keyword search" : "keyword search"}` : ""}</span>
+    {item.confidenceDetail && item.confidenceDetail.factors.length > 0 && <details className="confidence-factors"><summary>Why this confidence?</summary><ul>{item.confidenceDetail.factors.map((factor) => <li key={factor.name}><strong>{confidenceLabels[factor.name] ?? factor.name}</strong> {Math.round(factor.score * 100)}%<span>{factor.note}</span></li>)}</ul></details>}
     {(item.warnings ?? []).map((warning) => <span className="answer-warning" key={warning}>{warning}</span>)}
     {(item.sql ?? []).length > 0 && <details className="answer-sql"><summary>Queries run ({item.sql?.length})</summary>{item.sql?.map((run, index) => <div key={`${run.sourceName}-${index}`}><span>{run.sourceName} · {run.rows} row{run.rows === 1 ? "" : "s"}</span><code>{run.sql}</code></div>)}</details>}
     {item.evidence.length > 0 && <div className="sources-used"><span className="sources-label">{item.declined ? "Closest matches" : "Sources used"}</span>{item.evidence.map((evidence, index) => <div className="source-ref" key={`${evidence.id}-${index}`}><strong>{evidence.citation?.match(/^\[\d+\]/)?.[0] ?? `[${index + 1}]`} {evidence.sourceName} · {evidence.title}</strong><span>{evidence.excerpt}</span>{revealed[evidence.id] !== undefined ? <span className="revealed-text">{revealed[evidence.id]}</span> : evidence.sourceId && revealable.has(evidence.sourceId) && evidence.excerpt.includes("[masked]") && <button type="button" className="reveal-btn" onClick={() => void reveal(evidence.id)}>Reveal masked values</button>}</div>)}</div>}

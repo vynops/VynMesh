@@ -1,0 +1,30 @@
+{
+  "retrievalRecallAt3": 0.9,
+  "hybridRecallAt3": 0.9,
+  "semanticRecallAt3": 1,
+  "declineAccuracy": 1,
+  "sqlGuardAccuracy": 1,
+  "routingAccuracy": 0.9,
+  "sqlGuardCases": [
+    { "sql": "select count(*) from source", "allowed": true },
+    { "sql": "select region, sum(total) as revenue from source group by region order by revenue desc", "allowed": true },
+    { "sql": "select * from source where status = 'delayed' limit 10", "allowed": true },
+    { "sql": "delete from source", "allowed": false },
+    { "sql": "select * from source; drop table source", "allowed": false },
+    { "sql": "select * from sqlite_master", "allowed": false },
+    { "sql": "select * from source -- comment", "allowed": false },
+    { "sql": "with x as (select 1) select * from x", "allowed": false },
+    { "sql": "select load_extension('x') from source", "allowed": false },
+    { "sql": "select * from users", "allowed": false }
+  ],
+  "routingCases": [
+    { "question": "How many orders are delayed?", "analytical": true },
+    { "question": "What is the total revenue by region?", "analytical": true },
+    { "question": "Show the top 5 customers by order value", "analytical": true },
+    { "question": "What is the average order total?", "analytical": true },
+    { "question": "What is our parental leave policy?", "analytical": false },
+    { "question": "Which VPN client should be used on public networks?", "analytical": false },
+    { "question": "Who gets corporate credit cards?", "analytical": false },
+    { "question": "Explain the returns policy", "analytical": false }
+  ]
+}

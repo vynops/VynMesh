@@ -1,30 +1,36 @@
 import type { Evidence } from "@/lib/mesh-store";
 import { requestAiWithUsage } from "@/lib/ai-usage";
-import { DECLINE_MESSAGE, NOT_ENOUGH_EVIDENCE, assessEvidence, buildGroundedPrompt, computeConfidence, detectConflicts, extractiveAnswer, validateCitations } from "@/lib/answering";
+import { DECLINE_MESSAGE, NOT_ENOUGH_EVIDENCE, assessEvidence, buildGroundedPrompt, detectConflicts, explainConfidence, extractiveAnswer, validateCitations, type ConfidenceExplanation } from "@/lib/answering";
 import { sourcesRoot } from "@/lib/connectors";
 import { getDb } from "@/lib/db";
 import { providerEmbedder } from "@/lib/embeddings";
 import { accessibleSourceIds, parseMaskedColumns, recordPrincipals, restrictSourceFilter } from "@/lib/governance";
 import { hybridSearch, type RetrievalFilters, type RetrievedChunk } from "@/lib/retrieval";
 import { decryptConfig } from "@/lib/secrets";
+import { recordTrace, type TracePurpose } from "@/lib/tracing";
 import { getAiRuntimeConfig, getEmbeddingRuntime } from "@/lib/settings-store";
 import { buildSqlPrompt, formatSqlEvidence, introspect, isAnalyticalQuestion, runGuardedQuery, sqliteTarget, type SqlTarget } from "@/lib/text-to-sql";
 
-export type GroundedAnswer = { answer: string; model: string; evidence: Evidence[]; confidence: number; declined: boolean; retrieval: "hybrid" | "keyword"; warnings: string[]; sql?: Array<{ sourceName: string; sql: string; rows: number }> };
+export type GroundedAnswer = { answer: string; model: string; evidence: Evidence[]; confidence: number; confidenceDetail: ConfidenceExplanation; declined: boolean; retrieval: "hybrid" | "keyword"; warnings: string[]; sql?: Array<{ sourceName: string; sql: string; rows: number }>; traceIds: number[] };
+export type AnswerOptions = { userId?: string };
+type TraceContext = { userId?: string; traceIds: number[] };
 
 const EXTRACTIVE_MODEL = "extractive-grounded-v2";
 const MAX_SQL_SOURCES = 2;
 
-/** Retrieve (+ SQL for analytical questions) → assess → answer with validated citations, or decline when evidence is weak. */
-export async function answerQuestion(workspaceId: string, question: string, filters?: RetrievalFilters, role = "owner", email?: string): Promise<GroundedAnswer> {
+/** Retrieve (+ SQL for analytical questions), assess, then answer with validated citations, or decline when evidence is weak. */
+export async function answerQuestion(workspaceId: string, question: string, filters?: RetrievalFilters, role = "owner", email?: string, options: AnswerOptions = {}): Promise<GroundedAnswer> {
   const db = getDb();
   const warnings: string[] = [];
+  const trace: TraceContext = { userId: options.userId, traceIds: [] };
   const allowed = accessibleSourceIds(db, workspaceId, role);
   const scoped: RetrievalFilters = { ...filters, sourceIds: restrictSourceFilter(filters?.sourceIds, allowed), principals: recordPrincipals(role, email) };
+  const empty = (strength = 0) => explainConfidence({ strength, citedCount: 0, evidenceCount: 0, declined: true, modelUsed: false });
   if (scoped.sourceIds?.length === 0) {
     const hasSources = Boolean(db.prepare("select 1 from sources where workspace_id = ? and deleted_at is null limit 1").get(workspaceId));
-    return { answer: DECLINE_MESSAGE, model: EXTRACTIVE_MODEL, evidence: [], confidence: 0, declined: true, retrieval: "keyword", warnings: hasSources ? ["You don't have access to the sources that could answer this."] : [] };
+    return { answer: DECLINE_MESSAGE, model: EXTRACTIVE_MODEL, evidence: [], confidence: 0, confidenceDetail: { ...empty(), score: 0 }, declined: true, retrieval: "keyword", warnings: filters?.sourceIds?.length ? ["No sources you can access match the selected filters."] : hasSources ? ["You don't have access to the sources that could answer this."] : [], traceIds: [] };
   }
+  const policies = sourcePolicies(workspaceId);
   const embedding = getEmbeddingRuntime(workspaceId);
   let queryVector: Float32Array | undefined;
   if (embedding) {
@@ -37,37 +43,46 @@ export async function answerQuestion(workspaceId: string, question: string, filt
   const sqlRuns: NonNullable<GroundedAnswer["sql"]> = [];
   const sqlChunks: RetrievedChunk[] = [];
   if (modelReady && isAnalyticalQuestion(question)) {
-    for (const target of sqlTargets(workspaceId, scoped.sourceIds ?? allowed, retrieved)) {
+    const sqlAllowed = (scoped.sourceIds ?? allowed).filter((id) => policies.get(id)?.aiPolicy !== "extractive-only");
+    for (const target of sqlTargets(workspaceId, sqlAllowed, retrieved)) {
       try {
-        const result = await sqlForSource(workspaceId, question, target, runtime);
+        const result = await sqlForSource(workspaceId, question, target, runtime, trace);
         if (!result) continue;
         sqlRuns.push({ sourceName: target.sourceName, sql: result.sql, rows: result.rows.length });
-        sqlChunks.push({ chunkId: `sql-${target.sourceId}`, recordId: `sql:${target.sourceId}`, sourceId: target.sourceId, sourceName: target.sourceName, title: "SQL query", domain: "structured", location: "SQL query", text: formatSqlEvidence(result), score: 1, relevance: 95, coverage: 1 });
+        sqlChunks.push({ chunkId: `sql-${target.sourceId}`, recordId: `sql:${target.sourceId}`, sourceId: target.sourceId, sourceName: target.sourceName, title: "SQL query", domain: "structured", location: "SQL query", text: formatSqlEvidence(result), score: 1, relevance: 95, coverage: 1, updatedAt: new Date().toISOString() });
       } catch (error) {
         warnings.push(`Could not run a query on ${target.sourceName}: ${error instanceof Error ? error.message : "query failed"}`);
       }
     }
   }
   const chunks = [...sqlChunks, ...retrieved].slice(0, 8);
-  warnings.push(...detectConflicts(chunks));
+  const conflicts = detectConflicts(chunks);
+  warnings.push(...conflicts);
   const evidence = toEvidence(chunks);
   const retrieval = queryVector ? "hybrid" as const : "keyword" as const;
   const textAssessment = assessEvidence(question, retrieved);
   const assessment = sqlChunks.length > 0 ? { sufficient: true, strength: Math.max(0.8, textAssessment.strength) } : textAssessment;
-  const base = { evidence, retrieval, warnings, ...(sqlRuns.length ? { sql: sqlRuns } : {}) };
-  if (!assessment.sufficient) return { ...base, answer: DECLINE_MESSAGE, model: EXTRACTIVE_MODEL, confidence: computeConfidence({ strength: assessment.strength, citedCount: 0, evidenceCount: chunks.length, declined: true, modelUsed: false }), declined: true };
+  const base = { evidence, retrieval, warnings, traceIds: trace.traceIds, ...(sqlRuns.length ? { sql: sqlRuns } : {}) };
+  const now = Date.now();
+  const evidenceAgesDays = chunks.map((chunk) => chunk.updatedAt ? (now - Date.parse(/[zZ]$/.test(chunk.updatedAt) ? chunk.updatedAt : `${chunk.updatedAt.replace(" ", "T")}Z`)) / 86_400_000 : Number.NaN);
+  const finish = (answer: string, model: string, declined: boolean, citedCount: number, modelUsed: boolean, invalidCitations = 0): GroundedAnswer => {
+    const confidenceDetail = explainConfidence({ strength: assessment.strength, citedCount, evidenceCount: chunks.length, declined, modelUsed, invalidCitations, conflicts: conflicts.length, evidenceAgesDays });
+    return { ...base, answer, model, declined, confidence: confidenceDetail.score, confidenceDetail };
+  };
+  if (!assessment.sufficient) return finish(DECLINE_MESSAGE, EXTRACTIVE_MODEL, true, 0, false);
 
-  if (modelReady) {
+  const restricted = [...new Set(chunks.filter((chunk) => policies.get(chunk.sourceId)?.aiPolicy === "extractive-only").map((chunk) => chunk.sourceName))];
+  if (modelReady && restricted.length > 0) warnings.push(`Policy keeps ${restricted.join(", ")} away from AI models, so this answer quotes the evidence directly.`);
+  if (modelReady && restricted.length === 0) {
     try {
-      const generated = await generateWithModel(workspaceId, question, chunks, runtime);
+      const masking = { maskedColumns: Object.fromEntries([...new Set(chunks.map((chunk) => chunk.sourceId))].map((id) => [id, policies.get(id)?.maskedColumns ?? []]).filter(([, columns]) => (columns as string[]).length > 0)), piiRedacted: true };
+      const generated = await generateWithModel(workspaceId, question, chunks, runtime, trace, masking);
       if (generated.removedSentences > 0) warnings.push(`Ignored ${generated.removedSentences} instruction-like sentence(s) found inside source data.`);
-      if (generated.text.trim() === NOT_ENOUGH_EVIDENCE || generated.text.includes(NOT_ENOUGH_EVIDENCE)) {
-        return { ...base, answer: DECLINE_MESSAGE, model: runtime.model, confidence: computeConfidence({ strength: assessment.strength, citedCount: 0, evidenceCount: chunks.length, declined: true, modelUsed: true }), declined: true };
-      }
+      if (generated.text.trim() === NOT_ENOUGH_EVIDENCE || generated.text.includes(NOT_ENOUGH_EVIDENCE)) return finish(DECLINE_MESSAGE, runtime.model, true, 0, true);
       const checked = validateCitations(generated.text, chunks.length);
       if (checked.invalid > 0) warnings.push(`Removed ${checked.invalid} citation(s) that did not match any evidence.`);
       if (checked.cited.length === 0) warnings.push("The model answer did not cite evidence; verify against the sources below.");
-      return { ...base, answer: checked.answer, model: runtime.model, confidence: computeConfidence({ strength: assessment.strength, citedCount: checked.cited.length, evidenceCount: chunks.length, declined: false, modelUsed: true, invalidCitations: checked.invalid }), declined: false };
+      return finish(checked.answer, runtime.model, false, checked.cited.length, true, checked.invalid);
     } catch (error) {
       warnings.push(`AI model unavailable, showing matching excerpts instead: ${error instanceof Error ? error.message : "request failed"}`);
     }
@@ -75,8 +90,12 @@ export async function answerQuestion(workspaceId: string, question: string, filt
 
   const answer = extractiveAnswer(question, chunks);
   const declined = answer === DECLINE_MESSAGE;
-  const cited = validateCitations(answer, chunks.length).cited.length;
-  return { ...base, answer, model: EXTRACTIVE_MODEL, confidence: computeConfidence({ strength: assessment.strength, citedCount: cited, evidenceCount: chunks.length, declined, modelUsed: false }), declined };
+  return finish(answer, EXTRACTIVE_MODEL, declined, validateCitations(answer, chunks.length).cited.length, false);
+}
+
+function sourcePolicies(workspaceId: string) {
+  const rows = getDb().prepare("select id, ai_policy, masked_columns from sources where workspace_id = ?").all(workspaceId) as Array<{ id: string; ai_policy: string | null; masked_columns: string | null }>;
+  return new Map(rows.map((row) => [row.id, { aiPolicy: row.ai_policy ?? "allow", maskedColumns: parseMaskedColumns(row.masked_columns) }]));
 }
 
 type SourceForSql = { id: string; name: string; kind: string; locator: string; secret_config: string | null; masked_columns: string | null; description: string | null };
@@ -97,21 +116,34 @@ function sqlTargets(workspaceId: string, allowedIds: string[], retrieved: Retrie
   });
 }
 
-async function sqlForSource(workspaceId: string, question: string, target: SqlTarget, runtime: ReturnType<typeof getAiRuntimeConfig>) {
+async function sqlForSource(workspaceId: string, question: string, target: SqlTarget, runtime: ReturnType<typeof getAiRuntimeConfig>, trace: TraceContext) {
   const schema = await introspect(target);
   if (schema.columns.length === 0) return null;
   const prompt = buildSqlPrompt(question, target.sourceName, schema, target.kind, target.description);
-  const generated = (await callModel(workspaceId, runtime, prompt.system, prompt.user, 600)).trim();
+  const generated = (await callModel(workspaceId, runtime, prompt.system, prompt.user, 600, { ...trace, purpose: "sql", evidenceIds: [`source:${target.sourceId}`], masking: { maskedColumns: target.maskedColumns } })).trim();
   if (/^NONE\b/i.test(generated)) return null;
   return runGuardedQuery(target, generated);
 }
 
-async function generateWithModel(workspaceId: string, question: string, chunks: RetrievedChunk[], runtime: ReturnType<typeof getAiRuntimeConfig>) {
+async function generateWithModel(workspaceId: string, question: string, chunks: RetrievedChunk[], runtime: ReturnType<typeof getAiRuntimeConfig>, trace: TraceContext, masking: Record<string, unknown>) {
   const prompt = buildGroundedPrompt(question, chunks);
-  return { text: await callModel(workspaceId, runtime, prompt.system, prompt.user, 2048), removedSentences: prompt.removedSentences };
+  return { text: await callModel(workspaceId, runtime, prompt.system, prompt.user, 2048, { ...trace, purpose: "answer", evidenceIds: chunks.map((chunk) => chunk.recordId), masking: { ...masking, removedSentences: prompt.removedSentences } }), removedSentences: prompt.removedSentences };
 }
 
-async function callModel(workspaceId: string, runtime: ReturnType<typeof getAiRuntimeConfig>, system: string, user: string, maxTokens: number) {
+async function callModel(workspaceId: string, runtime: ReturnType<typeof getAiRuntimeConfig>, system: string, user: string, maxTokens: number, trace: TraceContext & { purpose: TracePurpose; evidenceIds: string[]; masking: Record<string, unknown> }) {
+  const started = Date.now();
+  const record = (status: "ok" | "error", error?: string) => trace.traceIds.push(recordTrace(getDb(), { workspaceId, userId: trace.userId, purpose: trace.purpose, provider: runtime.provider, model: runtime.model, evidenceIds: trace.evidenceIds, masking: trace.masking, status, latencyMs: Date.now() - started, error }));
+  try {
+    const text = await callModelOnce(workspaceId, runtime, system, user, maxTokens);
+    record("ok");
+    return text;
+  } catch (error) {
+    record("error", error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+async function callModelOnce(workspaceId: string, runtime: ReturnType<typeof getAiRuntimeConfig>, system: string, user: string, maxTokens: number) {
   const anthropic = runtime.provider === "anthropic";
   const headers: Record<string, string> = anthropic
     ? { "Content-Type": "application/json", "x-api-key": runtime.apiKey, "anthropic-version": "2023-06-01" }
