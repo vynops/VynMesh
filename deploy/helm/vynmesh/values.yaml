@@ -1,0 +1,124 @@
+# VynMesh runs an in-process sync worker against SQLite: exactly ONE replica is supported.
+# replicaCount is intentionally not configurable; the Deployment is pinned to 1 with strategy Recreate.
+
+image:
+  repository: vynmesh
+  # Use the 40-char git commit the image was built with (VYNMESH_BUILD_COMMIT).
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 3090
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: vynmesh.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: vynmesh-tls
+  #    hosts:
+  #      - vynmesh.example.com
+
+persistence:
+  # Must be ReadWriteOnce: SQLite does not support multiple writers.
+  accessMode: ReadWriteOnce
+  size: 10Gi
+  storageClass: ""
+  # Use a pre-provisioned PVC instead of creating one.
+  existingClaim: ""
+  annotations: {}
+
+secrets:
+  # true: the chart creates a Secret from the values below.
+  # false: reference an existing Secret (secrets.existingSecret) holding the same keys.
+  create: false
+  existingSecret: ""
+  # Required keys
+  CONNECTOR_CONFIG_KEY: ""
+  VYNMESH_SESSION_SECRET: ""
+  # Optional keys (omitted from the Secret when empty)
+  MODEL_API_KEY: ""
+  OIDC_CLIENT_SECRET: ""
+
+# Non-secret environment variables. Empty values are omitted.
+env:
+  NODE_ENV: production
+  MODEL_ENDPOINT: ""
+  MODEL_NAME: ""
+  EMBEDDING_MODEL: ""
+  EMBEDDING_ENDPOINT: ""
+  OIDC_ISSUER: ""
+  OIDC_CLIENT_ID: ""
+  OIDC_REDIRECT_URI: ""
+  OIDC_ALLOWED_DOMAINS: ""
+  OIDC_DEFAULT_ROLE: "viewer"
+  VYNMESH_SQL_TIMEOUT_MS: ""
+  VYNMESH_LAKE_DRIVER: ""
+  VYNMESH_LAKE_ROOT: ""
+
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+startupProbe:
+  httpGet:
+    path: /api/health
+    port: http
+  periodSeconds: 5
+  failureThreshold: 30
+livenessProbe:
+  httpGet:
+    path: /api/health
+    port: http
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
+readinessProbe:
+  httpGet:
+    path: /api/health
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+terminationGracePeriodSeconds: 30
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

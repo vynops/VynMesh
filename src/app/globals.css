@@ -78,6 +78,19 @@ button { cursor: pointer; }
 .answer-card > p { margin: 0 0 10px; color: var(--text); font-size: 13px; line-height: 1.6; }
 .sources-used { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
 .sources-label { display: block; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 2px; }
+.answer-card.declined { border-color: #5a4113; }
+.answer-meta { display: block; color: var(--muted); font-size: 11px; margin-bottom: 8px; }
+.answer-warning { display: block; color: #f0a742; font-size: 11px; margin-bottom: 6px; }
+.answer-sql { font-size: 12px; margin-bottom: 8px; }
+.answer-sql summary { cursor: pointer; color: var(--muted, #9aa4b2); }
+.answer-sql div { display: grid; gap: 4px; margin-top: 6px; }
+.answer-sql code { display: block; white-space: pre-wrap; word-break: break-word; padding: 6px 8px; border-radius: 6px; background: rgba(127, 127, 127, 0.12); }
+.ask-filters { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 16px; }
+.ask-filters label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.audit-export { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-bottom: 12px; }
+.audit-export a { text-decoration: none; }
+.source-error { display: block; color: #f87171; font-size: 11px; margin-top: 3px; }
+.schedule-select { border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--text); padding: 5px 6px; font-size: 11px; }
 .source-ref { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .source-ref strong { color: var(--text); }
 .source-ref span { color: var(--muted); }
@@ -191,3 +204,19 @@ button { cursor: pointer; }
 .login-page { display: grid; min-height: 100vh; place-items: center; background: #0b0f1a; padding: 20px; }.login-wrap { width: min(100%, 390px); }.login-brand { margin-bottom: 28px; text-align: center; }.login-brand h1 { margin: 0; color: #fff; font-size: 22px; font-weight: 900; }.login-brand h1 span { color: var(--accent); }.login-brand p { margin: 5px 0 0; color: #64748b; font-size: 12px; }.login-form { display: grid; gap: 16px; border: 1px solid var(--line); border-radius: 14px; background: #111827; padding: 24px; }.login-form label { display: grid; gap: 7px; color: #94a3b8; font-size: 12px; font-weight: 600; }.login-form input { width: 100%; border: 1px solid #334155; border-radius: 9px; background: #0b0f14; color: #fff; padding: 11px 12px; outline: none; font-size: 13px; }.login-form input:focus { border-color: var(--accent); }.password-field { position: relative; }.password-field input { padding-right: 38px; }.password-field button { position: absolute; right: 10px; top: 50%; display: grid; place-items: center; border: 0; background: transparent; color: #64748b; transform: translateY(-50%); }.login-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 9px; background: var(--accent); color: #07130b; padding: 11px; font-size: 13px; font-weight: 800; }.login-button:disabled { opacity: .6; }.login-alert { display: flex; align-items: center; gap: 7px; border: 1px solid #7f1d1d; border-radius: 8px; background: #3f1519; color: #fca5a5; padding: 9px; font-size: 12px; }.login-suite { margin: 18px 0 0; color: #475569; text-align: center; font-size: 11px; }.login-suite span { color: #22c55e; }
 .login-title { margin: 0; color: #fff; text-align: center; font-size: 18px; font-weight: 700; }
 .login-instruction { margin: 0; color: #94a3b8; text-align: center; font-size: 12px; line-height: 1.5; }
+
+.catalog-filter { width: 100%; max-width: 420px; margin-bottom: 14px; }
+.catalog-list { display: grid; gap: 12px; }
+.catalog-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 14px 16px; display: grid; gap: 8px; }
+.catalog-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.catalog-meta { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+.catalog-desc { display: grid; gap: 6px; }
+.catalog-desc textarea { min-height: 56px; resize: vertical; font: inherit; font-size: 13px; }
+.catalog-desc button { justify-self: start; }
+.catalog-text { margin: 0; font-size: 13px; line-height: 1.5; }
+.catalog-fields { display: flex; flex-wrap: wrap; gap: 6px; }
+.field-chip { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--muted); }
+.field-chip.sensitive { border-color: #8a6a1c; color: #e0b04a; }
+.field-chip.masked { border-color: #2f5e8a; color: #7fb6ea; }
+.reveal-btn { justify-self: start; align-self: flex-start; margin-top: 4px; font-size: 11px; padding: 3px 8px; }
+.revealed-text { white-space: pre-wrap; border-left: 2px solid #8a6a1c; padding-left: 8px; margin-top: 4px; }

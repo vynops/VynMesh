@@ -7,7 +7,7 @@ import UpdaterPanel from "./UpdaterPanel";
 import AuditLogPanel from "./AuditLogPanel";
 import AiUsagePanel from "./AiUsagePanel";
 
-type Settings = { aiProvider: string; aiEndpoint: string; aiModel: string; aiSecretConfigured: boolean; retentionDays: number };
+type Settings = { aiProvider: string; aiEndpoint: string; aiModel: string; aiSecretConfigured: boolean; aiEmbeddingModel: string; retentionDays: number };
 
 const TABS = [
   { id: "ai", label: "AI provider", saves: true },
@@ -63,6 +63,8 @@ export default function SettingsPanel() {
       <label>Provider<select value={settings.aiProvider} onChange={(event) => selectProvider(event.target.value)}>{AI_PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}</select></label>
       {settings.aiProvider === "custom" && <label>Endpoint URL<input value={settings.aiEndpoint} onChange={(event) => update("aiEndpoint", event.target.value)} placeholder="https://api.example.com/v1/chat/completions" /></label>}
       <label>Model name<input value={settings.aiModel} onChange={(event) => update("aiModel", event.target.value)} placeholder="Enter provider model ID" /></label>
+            <label>Embedding model (optional)<input value={settings.aiEmbeddingModel ?? ""} onChange={(event) => update("aiEmbeddingModel", event.target.value)} placeholder="e.g. text-embedding-3-small ? leave empty for keyword search" /></label>
+            <p className="muted">Enables semantic search using the same provider and API key. Requires an OpenAI-compatible /embeddings endpoint (not available for Anthropic or Groq). Changing it re-indexes your data in the background.</p>
       <label>API key<div className="secret-input"><input type={showKey ? "text" : "password"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={settings.aiSecretConfigured ? "Key saved. Enter a new key to replace it." : "Enter provider API key"} /><button type="button" onClick={() => setShowKey(!showKey)}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button></div></label>
       <div className="settings-actions"><button className="btn-secondary" onClick={() => void test()} disabled={testing || !apiKey}>{testing ? <Loader2 size={14} className="spin" /> : <CheckCircle size={14} />} Test</button>{testResult && <span className={testResult.ok ? "test-ok" : "test-fail"}>{testResult.ok ? <CheckCircle size={14} /> : <XCircle size={14} />} {testResult.message}</span>}</div>
           </div><AiUsagePanel revision={usageRevision} /></>}

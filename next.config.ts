@@ -9,6 +9,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["tesseract.js"],
   env: { VYNMESH_BUILD_COMMIT: process.env.VYNMESH_BUILD_COMMIT ?? "unknown" },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];

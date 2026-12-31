@@ -1,9 +1,10 @@
 import { cookies } from "next/headers";
 import { getDb } from "@/lib/db";
 import { verifyPassword } from "@/lib/passwords";
+import { SESSION_COOKIE, verifySessionToken } from "@/lib/session-token";
 import { findAccessibleMembership, type TeamRole } from "@/lib/team-access";
 
-export type Session = { userId: string; workspaceId: string; role: TeamRole };
+export type Session = { userId: string; workspaceId: string; role: TeamRole; email?: string };
 export type CurrentUser = { userId: string; email: string; name: string; workspaceId: string; role: Session["role"] };
 export type AuthenticatedUser = CurrentUser & { mustChangePassword: boolean };
 
@@ -18,12 +19,12 @@ export function authenticate(email: string, password: string) {
 
 export async function requireSession(): Promise<Session> {
   const cookieStore = await cookies();
-  const session = cookieStore.get("vynmesh_session")?.value;
-  const [userId, workspaceId] = session?.split(":") ?? [];
-  if (!userId || !workspaceId) throw new Error("Authentication required.");
-  const row = getDb().prepare("select m.role from workspace_memberships m join users u on u.id = m.user_id where m.user_id = ? and m.workspace_id = ? and m.is_blocked = 0 and u.must_change_password = 0").get(userId, workspaceId) as { role: Session["role"] } | undefined;
+  const verified = verifySessionToken(cookieStore.get(SESSION_COOKIE)?.value);
+  if (!verified) throw new Error("Authentication required.");
+  const { userId, workspaceId } = verified;
+  const row = getDb().prepare("select m.role, u.email from workspace_memberships m join users u on u.id = m.user_id where m.user_id = ? and m.workspace_id = ? and m.is_blocked = 0 and u.must_change_password = 0").get(userId, workspaceId) as { role: Session["role"]; email: string } | undefined;
   if (!row) throw new Error("Workspace access denied.");
-  return { userId, workspaceId, role: row.role };
+  return { userId, workspaceId, role: row.role, email: row.email };
 }
 
 export async function getCurrentUser(): Promise<CurrentUser> {

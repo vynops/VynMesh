@@ -4,6 +4,7 @@ import { recordAudit } from "@/lib/audit-store";
 import { getDb } from "@/lib/db";
 import { createPasswordChangeToken } from "@/lib/password-bootstrap";
 import { checkRateLimit, clientKey } from "@/lib/rate-limit";
+import { SESSION_COOKIE, createSessionToken, sessionCookieOptions } from "@/lib/session-token";
 
 export const runtime = "nodejs";
 
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
   }
   const response = NextResponse.json({ authenticated: true, mustChangePassword: false });
   recordAudit(user.workspaceId, user.userId, "Signed in", "user", user.userId, {}, request);
-  response.cookies.set("vynmesh_session", `${user.userId}:${user.workspaceId}`, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 8 });
+  response.cookies.set(SESSION_COOKIE, createSessionToken(user.userId, user.workspaceId), sessionCookieOptions());
   response.cookies.delete("vynmesh_password_change");
   return response;
 }

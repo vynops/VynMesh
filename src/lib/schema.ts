@@ -1,0 +1,209 @@
+export const SCHEMA_SQL = `
+create table if not exists workspaces (
+  id text primary key,
+  name text not null,
+  created_at text not null default (datetime('now'))
+);
+create table if not exists users (
+  id text primary key,
+  email text not null unique,
+  display_name text not null,
+  password_hash text,
+  must_change_password integer not null default 0 check (must_change_password in (0, 1))
+);
+create table if not exists workspace_memberships (
+  workspace_id text not null references workspaces(id),
+  user_id text not null references users(id),
+  role text not null check (role in ('owner','admin','analyst','viewer')),
+  is_blocked integer not null default 0 check (is_blocked in (0,1)),
+  primary key (workspace_id, user_id)
+);
+create table if not exists password_change_tokens (
+  token_hash text primary key,
+  user_id text not null references users(id) on delete cascade,
+  workspace_id text not null references workspaces(id) on delete cascade,
+  expires_at integer not null
+);
+create table if not exists sources (
+  id text primary key,
+  workspace_id text not null references workspaces(id),
+  name text not null,
+  kind text not null,
+  locator text not null,
+  secret_config text,
+  status text not null default 'registered' check (status in ('registered','connected','attention')),
+  last_sync text,
+  created_at text not null default (datetime('now')),
+  unique (workspace_id, name)
+);
+create table if not exists catalog_records (
+  id text primary key,
+  workspace_id text not null,
+  source_id text not null references sources(id),
+  source_name text not null,
+  domain text not null check (domain in ('structured','semi-structured','unstructured')),
+  title text not null,
+  content text not null,
+  redacted_content text not null default '',
+  fields text not null default '[]',
+  raw_locator text not null,
+  curated_locator text not null,
+  schema_version text,
+  entity_keys text not null default '{}',
+  lineage text not null default '{}',
+  classification text not null default 'internal',
+  created_at text not null default (datetime('now')),
+  updated_at text not null default (datetime('now'))
+);
+create virtual table if not exists catalog_fts using fts5(id unindexed, title, content, fields);
+create table if not exists investigations (
+  id text primary key,
+  workspace_id text not null,
+  user_id text not null,
+  question text not null,
+  status text not null default 'complete',
+  confidence real not null default 0,
+  answer text,
+  model text,
+  created_at text not null default (datetime('now'))
+);
+create table if not exists investigation_evidence (
+  investigation_id text not null references investigations(id),
+  record_id text not null references catalog_records(id),
+  relevance real not null,
+  excerpt text not null,
+  citation text not null,
+  primary key (investigation_id, record_id)
+);
+create table if not exists audit_events (
+  id integer primary key autoincrement,
+  workspace_id text not null,
+  user_id text,
+  action text not null,
+  resource_type text not null,
+  resource_id text,
+  details text not null default '{}',
+  created_at text not null default (datetime('now'))
+);
+create table if not exists dead_letters (
+  id integer primary key autoincrement,
+  workspace_id text not null,
+  source_id text not null,
+  error text not null,
+  attempt integer not null,
+  created_at text not null default (datetime('now'))
+);
+create table if not exists workspace_settings (
+  workspace_id text primary key references workspaces(id) on delete cascade,
+  ai_provider text not null default 'openai-compatible',
+  ai_endpoint text not null default '',
+  ai_model text not null default 'default',
+  ai_secret text,
+  retention_days integer not null default 365,
+  updated_at text not null default (datetime('now'))
+);
+`;
+
+/** Sync jobs, chunk index and change-tracking columns added for the platform/RAG layer. */
+export const PLATFORM_SCHEMA_SQL = `
+create table if not exists sync_jobs (
+  id integer primary key autoincrement,
+  workspace_id text not null,
+  source_id text,
+  kind text not null check (kind in ('sync','embed')),
+  status text not null default 'queued' check (status in ('queued','running','succeeded','failed')),
+  attempts integer not null default 0,
+  requested_by text,
+  result text,
+  error text,
+  created_at text not null default (datetime('now')),
+  started_at text,
+  finished_at text
+);
+create index if not exists sync_jobs_status on sync_jobs (status, created_at);
+create index if not exists sync_jobs_source on sync_jobs (source_id, created_at);
+create table if not exists record_chunks (
+  id text primary key,
+  workspace_id text not null,
+  record_id text not null references catalog_records(id) on delete cascade,
+  source_id text not null,
+  ordinal integer not null,
+  location text not null,
+  text text not null,
+  embedding blob,
+  embedding_model text,
+  created_at text not null default (datetime('now'))
+);
+create index if not exists record_chunks_record on record_chunks (record_id);
+create index if not exists record_chunks_pending on record_chunks (workspace_id, embedding_model);
+create virtual table if not exists chunk_fts using fts5(id unindexed, record_id unindexed, text, tokenize = 'porter unicode61');
+`;
+
+type ColumnDb = { prepare(sql: string): { all(...args: unknown[]): unknown[]; run(...args: unknown[]): unknown }; exec(sql: string): unknown };
+export type Migration = { version: number; name: string; up(database: ColumnDb): void };
+
+function addColumn(database: ColumnDb, table: string, column: string, definition: string) {
+  const columns = (database.prepare(`pragma table_info(${table})`).all() as Array<{ name: string }>).map((item) => item.name);
+  if (!columns.includes(column)) database.exec(`alter table ${table} add column ${column} ${definition}`);
+}
+
+/** Append-only. Each step must be idempotent so databases created before versioning upgrade cleanly. */
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1, name: "platform-rag", up(database) {
+      database.exec(PLATFORM_SCHEMA_SQL);
+      addColumn(database, "catalog_records", "content_hash", "text");
+      addColumn(database, "catalog_records", "removed_at", "text");
+      addColumn(database, "sources", "sync_interval_minutes", "integer not null default 0");
+      addColumn(database, "sources", "sync_cursor", "text");
+      addColumn(database, "sources", "last_error", "text");
+      addColumn(database, "sources", "deleted_at", "text");
+      addColumn(database, "workspace_settings", "ai_embedding_model", "text not null default ''");
+      addColumn(database, "investigations", "details", "text not null default '{}'");
+    },
+  },
+  {
+    version: 2, name: "governance", up(database) {
+      addColumn(database, "sources", "access_role", "text not null default 'viewer'");
+      addColumn(database, "sources", "masked_columns", "text not null default '[]'");
+      database.exec("create index if not exists audit_events_workspace_time on audit_events (workspace_id, created_at)");
+    },
+  },
+  {
+    version: 3, name: "catalog-unmask-acl", up(database) {
+      addColumn(database, "sources", "description", "text not null default ''");
+      addColumn(database, "sources", "unmask_role", "text not null default 'none'");
+      addColumn(database, "catalog_records", "masked_original", "text");
+      addColumn(database, "catalog_records", "allowed_principals", "text");
+    },
+  },
+];
+
+export function appliedMigrations(database: ColumnDb) {
+  database.exec("create table if not exists schema_migrations (version integer primary key, name text not null, applied_at text not null default (datetime('now')))");
+  return new Set((database.prepare("select version from schema_migrations").all() as Array<{ version: number }>).map((row) => row.version));
+}
+
+/** Applies pending migrations in order, each in its own transaction. */
+export function runMigrations(database: ColumnDb, migrations: Migration[] = MIGRATIONS) {
+  const applied = appliedMigrations(database);
+  const ran: number[] = [];
+  for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
+    if (applied.has(migration.version)) continue;
+    database.exec("begin");
+    try {
+      migration.up(database);
+      database.prepare("insert into schema_migrations (version, name) values (?, ?)").run(migration.version, migration.name);
+      database.exec("commit");
+      ran.push(migration.version);
+    } catch (error) {
+      database.exec("rollback");
+      throw new Error(`Database migration ${migration.version} (${migration.name}) failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return ran;
+}
+
+export function migratePlatformSchema(database: ColumnDb) {
+  return runMigrations(database);
+}

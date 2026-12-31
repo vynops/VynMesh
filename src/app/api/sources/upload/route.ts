@@ -7,12 +7,12 @@ import { getDb } from "@/lib/db";
 import { sourcesRoot } from "@/lib/connectors";
 import { addSource, getMeshState } from "@/lib/mesh-store";
 import { ingestSource } from "@/lib/ingestion";
+import { isSupportedFile } from "@/lib/document-parsers";
 
 export const runtime = "nodejs";
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_BATCH_BYTES = 100 * 1024 * 1024;
 const MAX_FILES = 200;
-const allowedExtensions = new Set([".json", ".csv", ".txt", ".md"]);
 type UploadItem = { name: string; bytes: Buffer };
 
 type Skipped = { name: string; reason: string };
@@ -43,9 +43,9 @@ export async function POST(request: Request) {
       } else items.push({ name: safeRelativeName(file.name), bytes });
     }
 
-    const accepted = items.filter((item) => allowedExtensions.has(path.extname(item.name).toLowerCase())).slice(0, MAX_FILES);
+    const accepted = items.filter((item) => isSupportedFile(item.name)).slice(0, MAX_FILES);
     for (const item of items.slice(MAX_FILES)) skipped.push({ name: item.name, reason: `Upload limit is ${MAX_FILES} files.` });
-    for (const item of items.filter((item) => !allowedExtensions.has(path.extname(item.name).toLowerCase()))) skipped.push({ name: item.name, reason: "Unsupported file type." });
+    for (const item of items.filter((item) => !isSupportedFile(item.name))) skipped.push({ name: item.name, reason: "Unsupported file type (images need OCR enabled)." });
     if (accepted.length === 0) return NextResponse.json({ error: "No supported files were found.", skipped }, { status: 415 });
 
     const uploadDir = path.join(sourcesRoot, "uploads");
@@ -55,13 +55,13 @@ export async function POST(request: Request) {
     for (const item of accepted) {
       const safeName = `${crypto.randomUUID()}-${path.basename(item.name).replace(/[^a-zA-Z0-9._-]/g, "_")}`;
       await writeFile(path.join(uploadDir, safeName), item.bytes);
-      const existing = db.prepare("select id from sources where workspace_id = ? and name = ?").get(session.workspaceId, item.name) as { id: string } | undefined;
+      const existing = db.prepare("select id from sources where workspace_id = ? and name = ? and deleted_at is null").get(session.workspaceId, item.name) as { id: string } | undefined;
       const sourceId = existing?.id ?? await addSource(session.workspaceId, session.userId, { name: item.name, kind: "file", locator: path.join("uploads", safeName) });
       if (existing) db.prepare("update sources set kind = 'file', locator = ?, status = 'registered' where id = ? and workspace_id = ?").run(path.join("uploads", safeName), sourceId, session.workspaceId);
       try { const ingested = await ingestSource(session.workspaceId, session.userId, sourceId); results.push({ name: item.name, status: "connected", records: ingested.recordsWritten }); }
       catch (error) { results.push({ name: item.name, status: "failed", error: error instanceof Error ? error.message : "Ingestion failed." }); }
     }
-    return NextResponse.json({ ...await getMeshState(session.workspaceId), upload: { results, skipped } }, { status: 201 });
+    return NextResponse.json({ ...await getMeshState(session.workspaceId, session.role, session.email), upload: { results, skipped } }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Upload failed." }, { status: 400 });
   }

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: vynmesh
+description: VynMesh data mesh application (single-instance, SQLite-backed)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - vynmesh
+  - nextjs

@@ -14,6 +14,8 @@ const message = (reason: unknown) => reason instanceof Error ? reason.message : 
 
 export default function AuditLogPanel() {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  const [exportFrom, setExportFrom] = useState("");
+  const [exportTo, setExportTo] = useState("");
   const [filter, setFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -27,10 +29,13 @@ export default function AuditLogPanel() {
   const query = filter.trim().toLowerCase();
   const shown = (entries ?? []).filter((entry) => !query || [entry.action, entry.actor, entry.detail, entry.resourceType, entry.resourceId ?? "", entry.ip].some((value) => value.toLowerCase().includes(query)));
 
+  function exportHref(format: "csv" | "json") { const params = new URLSearchParams({ format }); if (exportFrom) params.set("from", exportFrom); if (exportTo) params.set("to", exportTo); return `/api/settings/audit?${params}`; }
+
   return <div className="settings-card">
     <div className="settings-card-heading"><div><h4>Audit log</h4><p>Who did what, and when, in this workspace (latest 200 entries).</p></div>
       <button type="button" className="btn-secondary" onClick={() => void load()} disabled={loading}>{loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Refresh</button></div>
     {error && <div className="settings-error">{error}</div>}
+    <div className="audit-export"><label>From<input type="date" value={exportFrom} onChange={(event) => setExportFrom(event.target.value)} /></label><label>To<input type="date" value={exportTo} onChange={(event) => setExportTo(event.target.value)} /></label><a className="btn-secondary" href={exportHref("csv")}>Export CSV</a><a className="btn-secondary" href={exportHref("json")}>Export JSON</a></div>
     <label>Filter<input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Action, user, resource or IP" /></label>
     <p className="audit-count">{entries === null ? (error ? "Audit log unavailable." : "Loading…") : `${shown.length} of ${entries.length} entries`}</p>
     {entries !== null && (shown.length === 0

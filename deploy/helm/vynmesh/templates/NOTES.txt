@@ -1,0 +1,22 @@
+VynMesh {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}" (image tag {{ .Values.image.tag }}).
+
+Single instance: replicas is fixed at 1 with strategy Recreate; data lives on PVC
+"{{ include "vynmesh.claimName" . }}" mounted at /app/data. Do not scale this Deployment.
+
+{{- if .Values.ingress.enabled }}
+
+Application URL(s):
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+
+Access the app locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vynmesh.fullname" . }} 3090:{{ .Values.service.port }}
+  open http://127.0.0.1:3090
+{{- end }}
+
+Check health:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "vynmesh.fullname" . }} -- node -e "fetch('http://127.0.0.1:3090/api/health').then(r=>r.text()).then(console.log)"
+
+Secrets are read from Secret "{{ include "vynmesh.secretName" . }}" (CONNECTOR_CONFIG_KEY, VYNMESH_SESSION_SECRET required).

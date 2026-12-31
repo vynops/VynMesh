@@ -1,0 +1,24 @@
+name: vynmesh
+
+services:
+  vynmesh:
+    image: vynmesh:${VYNMESH_BUILD_COMMIT:?set VYNMESH_BUILD_COMMIT to the 40-char git commit}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VYNMESH_BUILD_COMMIT: ${VYNMESH_BUILD_COMMIT:?set VYNMESH_BUILD_COMMIT to the 40-char git commit}
+    env_file:
+      - path: .env.production
+        required: false
+    environment:
+      NODE_ENV: production
+    ports:
+      - "3090:3090"
+    volumes:
+      - vynmesh-data:/app/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  vynmesh-data:

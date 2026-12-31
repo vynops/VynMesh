@@ -1,0 +1,49 @@
+{
+  "documents": [
+    { "source": "hr-handbook", "locator": "handbook.docx#section=1", "title": "Annual leave", "content": "Full-time staff receive 25 days of annual leave per calendar year. Up to 5 unused days may be carried over to the next year with manager approval." },
+    { "source": "hr-handbook", "locator": "handbook.docx#section=2", "title": "Parental leave", "content": "Employees are entitled to 16 weeks of paid parental leave after 6 months of service." },
+    { "source": "hr-handbook", "locator": "handbook.docx#section=3", "title": "Payroll schedule", "content": "Salaries are paid on the last working day of each month by bank transfer. Payslips are available in the HR portal." },
+    { "source": "hr-handbook", "locator": "handbook.docx#section=4", "title": "Remote work", "content": "Staff may work remotely up to three days per week. Core collaboration hours are 10:00 to 15:00 local time." },
+    { "source": "finance-policy", "locator": "finance.pdf#page=1", "title": "Expense claims", "content": "Expense claims must be submitted within 30 days with itemised receipts. Claims above 500 EUR need director approval." },
+    { "source": "finance-policy", "locator": "finance.pdf#page=2", "title": "Travel", "content": "Economy class is required for flights under 6 hours. Hotel bookings are capped at 180 EUR per night in capital cities." },
+    { "source": "finance-policy", "locator": "finance.pdf#page=3", "title": "Corporate cards", "content": "Corporate credit cards are issued to managers and must be reconciled every month in the finance system." },
+    { "source": "it-guide", "locator": "it/devices.md", "title": "Device policy", "content": "Every new hire receives a company laptop on day one. Laptops are replaced every 4 years or when damaged." },
+    { "source": "it-guide", "locator": "it/passwords.md", "title": "Password rules", "content": "Passwords must be at least 14 characters and are rotated only after a suspected compromise. Multi-factor authentication is mandatory." },
+    { "source": "it-guide", "locator": "it/vpn.md", "title": "VPN access", "content": "Use the GlobalConnect VPN client when accessing internal systems from public networks. Report connection issues to the service desk." },
+    { "source": "orders-prod", "locator": "key/1001", "title": "Order 1001", "content": "order_id: 1001\ncustomer: Northwind Traders\nstatus: delayed\ntotal: 4200 EUR\ncarrier: DHL" },
+    { "source": "orders-prod", "locator": "key/1002", "title": "Order 1002", "content": "order_id: 1002\ncustomer: Contoso Retail\nstatus: delivered\ntotal: 830 EUR\ncarrier: UPS" },
+    { "source": "support-policy", "locator": "support/returns.html", "title": "Returns policy", "content": "Customers can return unused products within 14 days of delivery for a full refund. Refunds are issued to the original payment method within 5 business days." }
+  ],
+  "questions": [
+    { "question": "How many days of annual leave do full-time staff get?", "expected": "handbook.docx#section=1" },
+    { "question": "Can unused leave days be carried over?", "expected": "handbook.docx#section=1" },
+    { "question": "How long is paid parental leave?", "expected": "handbook.docx#section=2" },
+    { "question": "When are salaries paid?", "expected": "handbook.docx#section=3" },
+    { "question": "Where can I find my payslips?", "expected": "handbook.docx#section=3" },
+    { "question": "How many days per week can staff work remotely?", "expected": "handbook.docx#section=4" },
+    { "question": "What are the core collaboration hours?", "expected": "handbook.docx#section=4" },
+    { "question": "What is the deadline to submit expense claims?", "expected": "finance.pdf#page=1" },
+    { "question": "Which claims need director approval?", "expected": "finance.pdf#page=1" },
+    { "question": "What is the hotel cap per night?", "expected": "finance.pdf#page=2" },
+    { "question": "Which flight class is required for short flights?", "expected": "finance.pdf#page=2" },
+    { "question": "Who gets corporate credit cards?", "expected": "finance.pdf#page=3" },
+    { "question": "When do new hires receive a laptop?", "expected": "it/devices.md" },
+    { "question": "What is the minimum password length?", "expected": "it/passwords.md" },
+    { "question": "Is multi-factor authentication mandatory?", "expected": "it/passwords.md" },
+    { "question": "Which VPN client should be used on public networks?", "expected": "it/vpn.md" },
+    { "question": "What is the status of the Northwind Traders order?", "expected": "key/1001" },
+    { "question": "Which carrier shipped order 1002?", "expected": "key/1002" },
+    { "question": "How long do customers have to return products?", "expected": "support/returns.html" },
+    { "question": "How fast are refunds issued?", "expected": "support/returns.html" }
+  ],
+  "semanticQuestions": [
+    { "question": "How much vacation do I get?", "expected": "handbook.docx#section=1" },
+    { "question": "When is payroll?", "expected": "handbook.docx#section=3" },
+    { "question": "When is my computer replaced?", "expected": "it/devices.md" }
+  ],
+  "unanswerable": [
+    "Who won the football world cup in 1998?",
+    "What is the CEO's favourite colour?",
+    "Explain quantum chromodynamics"
+  ]
+}

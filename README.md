@@ -63,10 +63,11 @@ The current implementation is a **single-node application** built with Next.js, 
 | Area | Available capabilities |
 |---|---|
 | **Dashboard** | Source and catalog counts, investigation history, and recent activity |
-| **File ingestion** | Upload CSV, JSON, TXT, and Markdown files individually, in folders, or inside ZIP archives |
+| **File ingestion** | Upload CSV, JSON, TXT, Markdown, PDF, Word (DOCX), Excel (XLSX), PowerPoint (PPTX), HTML, and email (EML) files individually, in folders, or inside ZIP archives |
 | **External sources** | Configure connector details, test connections, ingest data, and manage sources |
-| **Searchable catalog** | SQLite full-text search over normalized records with source lineage |
-| **Ask AI** | Retrieve relevant evidence, inspect citations, and optionally generate answers through an OpenAI-compatible endpoint |
+| **Background sync** | Durable sync-job queue with retries, per-source schedules (15 min to daily), live job status, and incremental change detection (unchanged records are skipped, missing records are soft-deleted) |
+| **Searchable catalog** | Records are chunked and indexed (BM25 full-text plus optional embeddings) with source lineage |
+| **Ask AI** | Hybrid retrieval (keyword + semantic), answers with validated numbered citations, confidence, and an explicit "not enough evidence" decline instead of guessing |
 | **Data handling** | Local raw/curated storage and PII masking for searchable content and answer evidence |
 | **Team management** | Owner, admin, analyst, and viewer roles; block/unblock non-admin workspace memberships |
 | **Account bootstrap** | Initial local accounts with mandatory password change before application access |
@@ -79,15 +80,23 @@ The current implementation is a **single-node application** built with Next.js, 
 
 | Source | Input / configuration | Notes |
 |---|---|---|
-| **Uploaded files** | CSV, JSON, TXT, Markdown | No external service credentials required |
-| **PostgreSQL** | Connection string and SQL query | Use a read-only database account |
-| **S3-compatible storage** | Bucket, region, optional prefix/endpoint and credentials | Text, CSV, and JSON ingestion |
-| **REST API** | URL, optional headers/method and JSON items path | Endpoint must return JSON |
-| **SharePoint / OneDrive** | Microsoft Graph access token or app credentials, plus source identifiers | Requires appropriate provider permissions |
-| **Snowflake** | Account, username, password, query, and optional warehouse/database/schema | Requires network access and query privileges |
+| **Uploaded files** | CSV, JSON, TXT, Markdown, PDF, DOCX, XLSX, PPTX, HTML, EML; images with `VYNMESH_OCR=1` | Scanned PDFs are not OCR'd yet |
+| **PostgreSQL** | Connection string, SELECT query, optional `keyColumn` / `cursorColumn` | Runs in a READ ONLY transaction with a statement timeout and row cap; `cursorColumn` enables incremental syncs |
+| **S3-compatible storage** | Bucket, region, optional prefix/endpoint and credentials | Paginated listing; all uploaded-file formats; objects over 25 MB are skipped |
+| **REST API** | URL, optional headers/method, JSON `itemsPath`, `nextUrlPath` | Follows `nextUrlPath` or `Link: rel="next"` pagination; endpoint must return JSON |
+| **SharePoint / OneDrive** | Microsoft Graph access token or app credentials, plus source identifiers | Recursive folder crawl (depth 5) with paging; downloads are parsed like uploads |
+| **Snowflake** | Account, username, password, query, optional warehouse/database/schema and `keyColumn` | SELECT-only with statement timeout and row cap |
 | **Local SQLite / JSON / documents** | Local source locators | Foundational connector kinds; browser uploads are the simpler file workflow |
 
-Adapters are implemented, but listing a connector is not a guarantee of compatibility with every provider configuration. Validate credentials, supported content, pagination behavior, data volume, and failure handling against your service before production use. PDF, Office document parsing, and recursive cloud crawling are not advertised capabilities.
+All connectors enforce request/query timeouts and a per-sync record cap (`VYNMESH_MAX_RECORDS_PER_SYNC`, default 50,000) and report actionable errors (bad credentials, not found, rate limited).
+
+| Connector | Test status |
+|---|---|
+| Uploaded files, local SQLite / JSON / documents | Automated tests + local end-to-end smoke test |
+| PostgreSQL, REST, S3, SharePoint / OneDrive | Automated tests against mocked services (paging, timeouts, errors); **not yet verified against live services** |
+| Snowflake | Ingestion compiles and type-checks; text-to-SQL is mock-tested; **no live test yet** |
+
+Validate credentials, permissions, data volume, and failure handling against your own service before production use.
 
 ## Architecture
 
@@ -217,7 +226,11 @@ For subsequent code updates, back up persistent data, install dependencies, and 
 
 ### AI answers
 
-Without a configured endpoint and API key, Ask AI still returns matching evidence with a retrieval summary; it does not generate an LLM answer.
+Without a configured endpoint and API key, Ask AI returns the most relevant cited sentences from your data (extractive answer); it does not generate an LLM answer.
+
+Every answer is grounded: VynMesh retrieves the best passages, declines with "not enough evidence" when nothing relevant is found, removes citations that do not point at supplied evidence, strips prompt-injection sentences from evidence, and reports a confidence score.
+
+**Semantic search (optional):** set **Embedding model** in Settings (for example `text-embedding-3-small`) when your provider exposes an OpenAI-compatible `/embeddings` endpoint. Existing content is embedded in the background. Leave it empty to use keyword (BM25) retrieval only. Anthropic has no embeddings API, and some other providers may not either; `EMBEDDING_MODEL` / `EMBEDDING_ENDPOINT` can point at a separate embeddings service.
 
 For model-generated answers, open **Settings**, choose a provider, enter its model ID and API key, test the connection, and save. Built-in providers use their fixed provider endpoint; Custom / Self-hosted also requires an endpoint URL. The runtime sends retrieved evidence to that provider with a request to cite sources.
 
@@ -246,6 +259,18 @@ Settings → **About** displays installed release identity and performs read-onl
 ### Secrets
 
 `CONNECTOR_CONFIG_KEY` must be available to the production server before saving connector or AI credentials. `npm run setup:production` creates it in `.env.production` if it is missing; for other deployment methods, configure the same variable in the server's environment. Keep the key stable: replacing or losing it can make saved credentials unreadable. Environment files and application data are excluded from Git. Back up the key securely with the data, not in source control.
+
+`VYNMESH_SESSION_SECRET` (32+ random characters) signs session cookies. Set it in the production environment; if it is missing, VynMesh generates one in `data/.session-secret`. Changing it signs everyone out. Sessions last 8 hours.
+
+### Governance and SQL answers
+
+- **Access level and masked columns** are set per source in the Add/Edit source dialog. A source is visible only to users whose role is at or above its access level (Everyone, Analysts, Admins, Owners). Masked columns are replaced with `[masked]` at ingestion, so they never reach the lake, search index, or AI model.
+- **Ask filters**: limit a question to one source and/or recently updated records.
+- **Text-to-SQL**: with an AI model configured, analytical questions ("how many", "total", "average", "top 5") on SQLite and PostgreSQL sources run a guarded, read-only `SELECT` and cite the result; the query is shown under the answer.
+- **Conflicts**: when two sources disagree about the same record id, the answer shows a warning.
+- **Audit export**: the Audit Log tab exports CSV or JSON for a date range.
+
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for details and limits.
 
 ## Using VynMesh
 
@@ -330,9 +355,9 @@ data/          Runtime storage (not committed)
 
 ## Current Limitations and Roadmap
 
-**Implemented:** Single-node ingestion, local storage, full-text retrieval, evidence-backed investigations, optional model calls, workspace role checks, team blocking, initial-password rotation, workspace audit history, and signed release verification with disabled-by-default installation.
+**Implemented:** Single-node background sync jobs with schedules and incremental change detection, hardened connectors, rich document parsing, chunked hybrid retrieval with grounded/cited answers, guarded text-to-SQL for SQLite/PostgreSQL sources, per-source access levels and column masking, conflict warnings, audit export, signed session cookies, versioned migrations, a pluggable lake storage interface (local driver), local storage, evidence-backed investigations, optional model calls, workspace role checks, team blocking, initial-password rotation, workspace audit history, and signed release verification with disabled-by-default installation.
 
-**Not a completed enterprise platform:** The updater has not passed isolated Ubuntu/PM2 installation, failure, and rollback acceptance testing; production update installation is therefore not configured or enabled. Distributed workers, resumable ingestion with backpressure, a shared rate-limit store, a multi-node database, vector retrieval, Iceberg/Parquet lakehouse storage, advanced policy enforcement, and independently certified compliance remain outside the current baseline.
+**Not a completed enterprise platform:** The updater has not passed isolated Ubuntu/PM2 installation, failure, and rollback acceptance testing; production update installation is therefore not configured or enabled. Distributed workers (the sync worker is in-process and single-node), a shared rate-limit store, a multi-node database, an approximate-nearest-neighbour vector index (vectors are scanned in SQLite, suitable for roughly 100k chunks), group expansion for synced item permissions, OCR for scanned PDFs, PostgreSQL/pgvector storage, Iceberg/Parquet lakehouse storage, live-tested S3/SharePoint/Snowflake connectors, a penetration test, and independently certified compliance remain outside the current baseline. See [docs/ACTION_PLAN.md](docs/ACTION_PLAN.md) for status by phase.
 
 The product roadmap follows five phases:
 

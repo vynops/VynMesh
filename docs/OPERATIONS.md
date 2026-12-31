@@ -1,8 +1,15 @@
 # VynMesh operations
 
+## Client-approved updates
+
+See [updater setup, trust, recovery and validation requirements](UPDATER.md).
+Installation is disabled by default and must not be enabled before isolated
+target-platform validation and client/operator approval. The updater never
+installs dependencies, runs migrations or restores client data.
+
 ## Storage
 
-VynMesh persists its catalog, workspaces, memberships, investigations, citations, and audit events in an embedded SQLite database at `data/vynmesh.db`, using Node's built-in `node:sqlite` module. No external database server is required to run the application. The schema and seed rows are created automatically on first start; see `src/lib/db.ts`.
+VynMesh persists its catalog, workspaces, memberships, investigations, citations, and audit events in an embedded SQLite database at `data/vynmesh.db`, using `better-sqlite3` (pinned to 12.9.0: the newest release with prebuilt binaries for both Node 20 on linux-arm64 and Node 24 on Windows; 12.10+ has no linux-arm64 Node 20 binary and Ubuntu 20.04's g++ 9 cannot compile it). No external database server is required to run the application. The schema and seed rows are created on start, and schema changes run as **versioned migrations** (`MIGRATIONS` in `src/lib/schema.ts`, recorded in the `schema_migrations` table, one transaction each; a failed migration rolls back and stops startup). Back up the database before upgrading.
 
 This is appropriate for a single-node demo or pilot. Before a multi-instance production deployment, replace `src/lib/db.ts` with a networked database (for example PostgreSQL) behind the same function signatures, since SQLite does not support concurrent writers across processes or hosts.
 
@@ -13,19 +20,77 @@ Ingested data is written to a real two-zone lake on local disk under `data/lake/
 - `data/lake/raw/<sourceId>/<timestamp>.json`: the untouched connector output for that ingestion run.
 - `data/lake/curated/<sourceId>/<recordId>.json`: the normalized record plus its lineage.
 
-The SQLite `catalog_records` table and its `catalog_fts` full-text index are the searchable metadata layer over these files, not a replacement for them. Before production scale, replace the local `data/lake` directory with S3-compatible object storage and partitioned Parquet/Iceberg tables.
+The SQLite `catalog_records` table and its `catalog_fts` full-text index are the searchable metadata layer over these files, not a replacement for them. All lake writes go through the `LakeStorage` interface (`src/lib/lake-storage.ts`). Drivers:
+
+- `local` (default): files under `VYNMESH_LAKE_ROOT`.
+- `s3`: any S3-compatible store (AWS S3, MinIO, R2, Ceph). Set `VYNMESH_LAKE_S3_BUCKET`, optionally `VYNMESH_LAKE_S3_PREFIX`, `VYNMESH_LAKE_S3_REGION`, `VYNMESH_LAKE_S3_ENDPOINT` (enables path-style addressing). Credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, instance role, or IRSA). Objects use SSE-S3 encryption unless `VYNMESH_LAKE_S3_SSE=none`. Locators are `s3://bucket/key`. Uploads start during the sync and are awaited after the catalog commits; if one fails, the source is flagged with an error. Lake statistics are refreshed in the background every 5 minutes. Switching drivers does not copy existing objects.
+
+Partitioned Parquet/Iceberg tables are still on the roadmap.
+
+## Governance
+
+- **Source access level** (viewer, analyst, admin, owner): the minimum workspace role that can see a source. Hidden sources are excluded from the source list, record counts, search, SQL, past investigations, and all source actions. Users cannot set a level above their own role.
+- **Masked columns**: listed fields are replaced with `[masked]` during ingestion, before raw lake, curated lake, catalog, and search index writes. Changes apply on the next sync; data synced earlier stays as it was until then.
+- **Revealing masked values**: each source has a "Who can reveal masked values" setting (default: nobody). Whenever masking changes a record, VynMesh keeps an AES-256-GCM encrypted copy of its pre-mask text (requires `CONNECTOR_CONFIG_KEY`; without it no copy is kept and values cannot be revealed). Users at or above that role see a **Reveal masked values** button on evidence; they must give a reason, and every reveal is audited (`Masked values revealed`). The lake, index, AI prompts, and SQL results always stay masked. Records masked before this version get an encrypted copy on their next sync.
+- **Item permissions (record ACLs)**: SharePoint/OneDrive sources with `"syncPermissions": "true"` copy each file's Graph permissions (user emails, `group:<email>` for groups, `*` for organisation-wide or anonymous links). S3 sources with `"aclTagKey": "<tag>"` read allowed emails from that object tag (comma-separated; `*` = everyone). Viewers and analysts then see only records listing their sign-in email or `*` in search, answers, record lists, past investigations, and the catalog. Admins and owners are not limited. Group membership is not expanded yet: a file shared only with a group is visible only to admins and owners. Requires `Files.Read.All`/`Sites.Read.All` application permission for Graph and `s3:GetObjectTagging` for S3.
+- **Catalog** (`/catalog`, `GET/POST /api/catalog`): each readable source with record counts, fields, masked fields, and fields whose names look sensitive (email, phone, salary, account, address, ...). Admins can write a source description; it is audited and passed to text-to-SQL as business context.
+- **Audit export**: `GET /api/settings/audit?format=csv|json&from=YYYY-MM-DD&to=YYYY-MM-DD` (admins and owners; also on the Audit Log tab). Each export is itself audited. CSV cells are protected against spreadsheet formula injection.
+
+## Text-to-SQL
+
+For analytical questions (counts, totals, averages, top-N) with an AI model configured, VynMesh asks the model for one SQL query per relevant SQLite, PostgreSQL, or Snowflake source (at most two). The query must be a single `SELECT` over the relation `source` (the admin's configured source query), using only allow-listed functions, and is rejected if it contains comments, CTEs, system catalogs, or other statements. It runs read-only with a 200-row cap; PostgreSQL also uses `VYNMESH_SQL_TIMEOUT_MS`. Masked columns are replaced with `'[masked]'` inside the `source` relation itself, so aliases or aggregates cannot expose them; results are also PII-redacted, then cited like any other evidence, and the SQL is shown with the answer. SQLite has no statement timeout; the guard limits query shape instead. Snowflake uses `STATEMENT_TIMEOUT_IN_SECONDS` but has no read-only transaction: give the Snowflake user a role with `SELECT` only (set `role` in the source config).
 
 ## Connector boundary
 
-`src/lib/connectors.ts` contains three connectors, one per data shape in the product promise:
+Connector readers live in `src/lib/connectors.ts` (local SQLite, JSON, documents folder, PostgreSQL) and `src/lib/connector-adapters.ts` (uploaded files, S3, REST, SharePoint/OneDrive, Snowflake). File content from every connector goes through `src/lib/document-parsers.ts` (CSV, JSON, TXT, MD, PDF, DOCX, XLSX, PPTX, HTML, EML, and with `VYNMESH_OCR=1` images: PNG, JPG, TIFF, BMP, WEBP via tesseract.js). OCR downloads language data from the tesseract.js CDN on first use unless `VYNMESH_OCR_LANG_PATH` points at a local mirror (needed for air-gapped installs); it is cached in `data/ocr-cache`. Scanned PDFs are not OCR'd yet.
 
-- SQLite source connector (`readSqliteSource`): runs a real SQL query against a local `.db` file, representing the structured/database connector.
-- JSON source connector (`readJsonSource`): reads a real JSON array file, representing semi-structured events.
-- Document connector (`readDocumentSource`): reads real `.txt`/`.md` files from a directory, representing unstructured content.
+Limits shared by all connectors (`src/lib/connector-limits.ts`): request timeout, SQL statement timeout, SELECT-only single-statement queries wrapped with a database-enforced row cap, page caps, 25 MB per object, folder depth 5. Errors are classified as retryable (network, 5xx, 429) or not (credentials, not found, invalid query). Local locators are validated to stay within `data/sources/`.
 
-All locators are resolved and validated to stay within `data/sources/`, preventing path traversal outside the sanctioned local sources root.
+## Background sync worker
 
-Connectors currently run inline inside the API request (`src/lib/ingestion.ts`). Before production scale, move ingestion to a worker queue with checkpoints, retries, schema-change detection, and dead-letter handling.
+Syncs run as jobs in the `sync_jobs` table, not inside the API request. The worker (`src/lib/worker.ts`) starts with the Node.js server through `src/instrumentation.ts` and polls every 2 s:
+
+- **Sync jobs** read the source, compare each record's content hash with the catalog, write only new/changed records, and soft-delete records missing from a complete read. Incremental PostgreSQL reads (`cursorColumn`) never delete.
+- **Embed jobs** compute vectors for chunks that do not yet have one for the configured embedding model, in batches, re-queuing until done.
+- **Schedules**: each source has an interval (Off, 15 min, hourly, 6 h, daily) set on the Data Sources page; due sources are queued automatically.
+- Retryable failures are retried inside the sync; jobs left `running` by a restart are re-queued at startup; finished jobs older than 30 days are pruned.
+
+The worker is in-process and assumes a single application instance (PM2 `instances: 1`). Running several instances against one SQLite file is not supported.
+
+## Search index and answers
+
+Every record is split into overlapping chunks (`record_chunks`, ~1,200 characters) built from **PII-redacted** text and indexed in `chunk_fts` (BM25). With an embedding model configured, chunks also store normalized vectors. Questions use hybrid retrieval (BM25 + cosine, reciprocal-rank fusion, term-coverage re-rank); vectors are scanned in SQLite, which is fine up to roughly 100k chunks. Answers decline when evidence is weak, invalid citations are removed, and injection-like sentences are stripped from evidence before it reaches the model. Records ingested before this version are chunked automatically on first start.
+
+## Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VYNMESH_DISABLE_WORKER` | unset | `1` disables the background worker (syncs then run inline in the request) |
+| `VYNMESH_WORKER_TICK_MS` | `2000` | Worker poll interval |
+| `VYNMESH_MAX_RECORDS_PER_SYNC` | `50000` | Per-sync record cap |
+| `VYNMESH_CONNECTOR_TIMEOUT_MS` | `30000` | HTTP request timeout for connectors |
+| `VYNMESH_QUERY_TIMEOUT_MS` | `60000` | SQL statement timeout |
+| `VYNMESH_MIN_COSINE` | `0.3` | Minimum similarity for vector-only matches |
+| `VYNMESH_SESSION_SECRET` | generated | Session cookie signing key (32+ characters). **Set it in production.** If unset, a random key is stored in `data/.session-secret`. Changing it signs everyone out |
+| `VYNMESH_SQL_TIMEOUT_MS` | `10000` | Statement timeout for text-to-SQL on PostgreSQL |
+| `VYNMESH_LAKE_DRIVER` | `local` | Lake storage driver: `local` or `s3` |
+| `VYNMESH_LAKE_S3_BUCKET` / `_PREFIX` / `_REGION` / `_ENDPOINT` | unset | S3 lake location (`_ENDPOINT` for MinIO/R2/Ceph) |
+| `VYNMESH_LAKE_S3_SSE` | `AES256` | `none` disables server-side encryption on lake objects |
+| `VYNMESH_OCR` | unset | `1` reads image files with OCR |
+| `VYNMESH_OCR_LANGS` / `VYNMESH_OCR_LANG_PATH` | `eng` / CDN | OCR languages (e.g. `eng+deu`) and local language-data location |
+| `OIDC_ALLOWED_DOMAINS` | unset | Comma-separated email domains allowed to sign in with SSO. **Required**: SSO refuses sign-in when unset |
+| `OIDC_ALLOW_ANY_DOMAIN` | unset | `true` allows any email domain (only for single-tenant identity providers) |
+| `OIDC_DEFAULT_ROLE` | `viewer` | Role for new SSO users (`viewer` or `analyst`) |
+| `VYNMESH_LAKE_ROOT` | `data/lake` | Lake directory for the local driver |
+| `EMBEDDING_MODEL` / `EMBEDDING_ENDPOINT` | unset | Fallback embedding model / endpoint when not set in Settings |
+
+## Health
+
+`GET /api/health` returns `status`, the release `commit` (HTTP 503 when the build has no verified 40-character `VYNMESH_BUILD_COMMIT`), `worker.running`/`lastTickAt`, and aggregate job counts (`queued`, `running`, `failedLastDay`, `oldestQueuedSeconds`). Alert when `oldestQueuedSeconds` keeps growing or `failedLastDay` rises.
+
+## Installing dependencies
+
+Use `npm ci` on the server. If a native build of `better-sqlite3` fails, run `npx prebuild-install` inside `node_modules/better-sqlite3` to fetch the prebuilt binary.
 
 ## Recovery
 
