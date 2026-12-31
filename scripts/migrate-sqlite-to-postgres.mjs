@@ -29,8 +29,8 @@ await client.connect();
 try {
   const targetTables = new Set((await client.query("select table_name from information_schema.tables where table_schema = current_schema()")).rows.map((row) => row.table_name));
   if (!targetTables.has("schema_migrations")) fail("The target has no VynMesh schema. Start VynMesh once with VYNMESH_DATABASE_URL pointing at it, stop it, then rerun.");
-  const sourceVersions = source.prepare("select version from schema_migrations").all().map((row) => row.version);
-  const targetVersions = new Set((await client.query("select version from schema_migrations")).rows.map((row) => row.version));
+  const sourceVersions = source.prepare("select version from schema_migrations").all().map((row) => Number(row.version));
+  const targetVersions = new Set((await client.query("select version from schema_migrations")).rows.map((row) => Number(row.version)));
   const missing = sourceVersions.filter((version) => !targetVersions.has(version));
   if (missing.length) fail(`The target schema is older than the source (missing migrations ${missing.join(", ")}). Start the current VynMesh version against it first.`);
   if (!replace) {
