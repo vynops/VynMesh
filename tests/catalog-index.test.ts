@@ -32,7 +32,7 @@ test("applyRecords skips unchanged records, updates changed ones and soft-delete
   const removed = (await db.get<{ removed_at: string | null }>("select removed_at from catalog_records where title = 'b'"))!;
   assert.ok(removed.removed_at);
   assert.equal((await db.get<{ n: number }>("select count(*) as n from record_chunks"))!.n, 1, "chunks of removed records are dropped");
-  assert.equal((await db.get<{ n: number }>("select count(*) as n from chunk_fts where chunk_fts match 'beta'"))!.n, 0);
+  assert.equal((await db.get<{ n: number }>("select count(*) as n from chunk_fts where record_id in (select id from catalog_records where title = 'b')"))!.n, 0);
 
   const partial = await ingest(db, "s1", [doc("c", "Gamma")], false);
   assert.equal(partial.removed, 0, "incomplete reads never delete");

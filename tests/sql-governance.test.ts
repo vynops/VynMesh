@@ -148,7 +148,7 @@ test("lake storage rejects keys that escape the lake root", async () => {
 
 test("versioned migrations apply once, in order, and roll back on failure", async () => {
   const db = await createTestDb();
-  await db.exec("create table sources (id text); create table catalog_records (id text); create table workspace_settings (workspace_id text); create table investigations (id text); create table audit_events (workspace_id text, created_at text)");
+  await db.exec("create table sources (id text primary key); create table catalog_records (id text primary key); create table workspace_settings (workspace_id text primary key); create table investigations (id text primary key); create table audit_events (workspace_id text, created_at text)");
   assert.deepEqual(await runMigrations(db), MIGRATIONS.map((migration) => migration.version));
   assert.deepEqual(await runMigrations(db), []);
   const columns = await columnNames(db, "sources");
