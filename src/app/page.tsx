@@ -100,7 +100,7 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
       <header className="top-bar"><div><h2>{page}</h2><span className="top-subtitle">VynMesh data intelligence</span></div><div className="top-actions"><span className="connection-state"><i /> Mesh connected</span><button className="icon-btn" onClick={() => void loadState()} title="Refresh"><RefreshCw size={17} /></button><button className="icon-btn" onClick={() => void signOut()} title="Sign out"><LogOut size={16} /></button><span className="top-avatar">{(currentUser?.name ?? "?").slice(0, 1).toUpperCase()}</span></div></header>
       {error && <div className="error"><span>{error}</span><button onClick={() => setError("")}><X size={14} /></button></div>}
       <div className="page-body">
-        {page === "Dashboard" && <Dashboard state={state} sourceCount={sourceCount} recordCount={recordCount} questionCount={questionCount} query={query} setQuery={setQuery} askQuestion={askQuestion} onAddSource={() => setSourceOpen(true)} />}
+        {page === "Dashboard" && <Dashboard state={state} sourceCount={sourceCount} recordCount={recordCount} questionCount={questionCount} query={query} setQuery={setQuery} askQuestion={askQuestion} onAddSource={() => setSourceOpen(true)} onNavigate={navigate} />}
         {page === "Data Sources" && <DataSources state={state} onAddSource={() => { setEditingSource(null); setSourceMode("choose"); setSourceForm({ name: "", kind: "postgres", locator: "", configText: "", syncIntervalMinutes: 0, accessRole: "viewer", maskedColumnsText: "", unmaskRole: "none" }); setSourceOpen(true); }} onSync={(sourceId) => void syncSource(sourceId)} onTest={(sourceId) => void testSource(sourceId)} onEdit={editSource} onDelete={(source) => void removeSource(source)} onSchedule={(sourceId, minutes) => void scheduleSource(sourceId, minutes)} message={sourceMessage} />}
         {page === "Ask AI" && <AskAI state={state} query={query} setQuery={setQuery} askQuestion={askQuestion} scope={askScope} setScope={setAskScope} />}
         {page === "Search" && <SearchPanel sources={state?.sources ?? []} />}
@@ -132,13 +132,13 @@ export default function Home({ initialPage = "Dashboard" }: { initialPage?: Page
   </main>;
 }
 
-function Dashboard({ state, sourceCount, recordCount, questionCount, query, setQuery, askQuestion, onAddSource }: { state: MeshState | null; sourceCount: number; recordCount: number; questionCount: number; query: string; setQuery: (value: string) => void; askQuestion: (event: React.FormEvent) => void; onAddSource: () => void }) {
+function Dashboard({ state, sourceCount, recordCount, questionCount, query, setQuery, askQuestion, onAddSource, onNavigate }: { state: MeshState | null; sourceCount: number; recordCount: number; questionCount: number; query: string; setQuery: (value: string) => void; askQuestion: (event: React.FormEvent) => void; onAddSource: () => void; onNavigate: (page: Page) => void }) {
   return <>
     <p className="intro">VynMesh brings your company data together and lets you ask questions about it in plain English.</p>
     <section className="stat-row">
-      <StatCard label="Data sources" value={String(sourceCount)} />
-      <StatCard label="Records collected" value={String(recordCount)} />
-      <StatCard label="Questions answered" value={String(questionCount)} />
+      <StatCard label="Data sources" value={String(sourceCount)} onClick={() => onNavigate("Data Sources")} />
+      <StatCard label="Records collected" value={String(recordCount)} onClick={() => onNavigate("Catalog")} />
+      <StatCard label="Questions answered" value={String(questionCount)} onClick={() => onNavigate("Ask AI")} />
     </section>
     <section className="ask-box">
       <h3>Ask a question</h3>
@@ -205,4 +205,4 @@ function AnswerCard({ item, revealable }: { item: Investigation; revealable: Set
   </div>;
 }
 
-function StatCard({ label, value }: { label: string; value: string }) { return <div className="stat-card"><span>{label}</span><strong>{value}</strong></div>; }
+function StatCard({ label, value, onClick }: { label: string; value: string; onClick: () => void }) { return <button type="button" className="stat-card" onClick={onClick}><span>{label}</span><strong>{value}</strong></button>; }
